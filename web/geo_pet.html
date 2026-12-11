@@ -1,0 +1,2480 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>现世拓麻歌子 · 4G 物理世界联动电子宠物掌机</title>
+<link rel="stylesheet" href="vendor/leaflet.min.css">
+<style>
+:root {
+  --bg-canvas: #F4F5F7;
+  --bg-surface: #FFFFFF;
+  --bg-recessed: #ECEFF2;
+  --bg-hover: #F7F8FA;
+  --border-hairline: #E5E8EC;
+  --border-strong: #D2D7DF;
+  --ink-primary: #171A20;
+  --ink-secondary: #5C5E62;
+  --ink-muted: #7B8089;
+  --accent-blue: #3E6AE1;
+  --accent-blue-hover: #3258C2;
+  --accent-blue-soft: #EEF2FC;
+  --sem-sage: #4A7C6F;
+  --sem-sage-soft: #ECF4F1;
+  --sem-warm: #B86B43;
+  --sem-warm-soft: #FAF1EC;
+  --sem-red: #B54949;
+  --sem-red-soft: #F9EEEE;
+  --sem-slate: #5A6782;
+  --sem-slate-soft: #EFF2F7;
+  --sem-steel: #4C759A;
+  --sem-steel-soft: #EDF3F8;
+  --radius-card: 12px;
+  --radius-control: 8px;
+  --radius-pill: 999px;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+.tnum { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--font-mono); }
+
+/* Top Navigation Bar */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border-hairline);
+}
+.topbar-inner {
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 0 24px;
+  height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.brand-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--ink-primary);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.brand-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+.brand-sub {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-recessed);
+  white-space: nowrap;
+}
+.top-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.seg-switch {
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg-recessed);
+  padding: 3px;
+  border-radius: var(--radius-control);
+  gap: 2px;
+}
+.seg-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 150ms var(--ease);
+  white-space: nowrap;
+}
+.seg-btn:hover { color: var(--ink-primary); }
+.seg-btn.active {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  border-color: var(--border-hairline);
+  box-shadow: 0 1px 2px rgba(23, 26, 32, 0.04);
+}
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+  display: inline-block;
+  flex-shrink: 0;
+}
+.status-dot.online { background: var(--sem-sage); }
+.status-dot.warn { background: var(--sem-warm); }
+.status-dot.alert { background: var(--sem-red); }
+.status-dot.blue { background: var(--accent-blue); }
+
+.link-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-control);
+  padding: 6px 12px;
+  text-decoration: none;
+  transition: all 150ms var(--ease);
+}
+.link-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+/* Main Container */
+.container {
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 24px 24px 56px;
+}
+
+/* Cards */
+.card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 22px;
+}
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.card-title {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 2px 0 0;
+  color: var(--ink-primary);
+}
+
+/* Hero Split Layout */
+.hero-grid {
+  display: grid;
+  grid-template-columns: minmax(340px, 500px) 1fr;
+  gap: 20px;
+  align-items: start;
+}
+.stack { display: flex; flex-direction: column; gap: 16px; }
+
+/* Handheld Mirror Canvas Frame */
+.handheld-bezel {
+  background: #ECEFF3;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  padding: 14px;
+}
+.bezel-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: 11px;
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+.led-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.hw-led {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+.hw-led i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #CFD5DE;
+  display: inline-block;
+  transition: background 180ms var(--ease);
+}
+.hw-led.on-green i { background: var(--sem-sage); box-shadow: 0 0 0 2px rgba(74,124,111,0.18); }
+.hw-led.on-blue i { background: var(--accent-blue); box-shadow: 0 0 0 2px rgba(62,106,225,0.18); }
+.hw-led.on-red i { background: var(--sem-red); box-shadow: 0 0 0 2px rgba(181,73,73,0.18); }
+
+.lcd-viewport {
+  background: #FFFFFF;
+  border: 1px solid #C8CFD8;
+  border-radius: 8px;
+  overflow: hidden;
+  aspect-ratio: 160 / 128;
+  width: 100%;
+  position: relative;
+}
+#lcdCanvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  image-rendering: pixelated;
+}
+.speech-box {
+  margin-top: 12px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  padding: 11px 14px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.speech-icon {
+  color: var(--accent-blue);
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.speech-text {
+  font-size: 13px;
+  color: var(--ink-primary);
+  line-height: 1.5;
+  flex: 1;
+}
+
+/* Tactile Joystick + Quick Care */
+.control-deck {
+  display: grid;
+  grid-template-columns: 146px 1fr;
+  gap: 16px;
+  align-items: center;
+  margin-top: 14px;
+}
+.joy-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 44px);
+  grid-template-rows: repeat(3, 40px);
+  gap: 4px;
+  justify-content: center;
+}
+.joy-btn {
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  border-radius: 8px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+  transition: all 140ms var(--ease);
+}
+.joy-btn:hover {
+  background: var(--bg-recessed);
+  border-color: var(--border-strong);
+}
+.joy-btn:active { transform: scale(0.96); }
+.joy-btn.center {
+  background: var(--ink-primary);
+  color: #FFFFFF;
+  border-color: var(--ink-primary);
+}
+.joy-btn.center:hover { background: #2D313A; }
+.quick-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+/* Buttons */
+.btn {
+  height: 38px;
+  padding: 0 14px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition: all 150ms var(--ease);
+  white-space: nowrap;
+}
+.btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+.btn:disabled { opacity: 0.48; cursor: not-allowed; }
+.btn-primary {
+  background: var(--accent-blue);
+  border-color: var(--accent-blue);
+  color: #FFFFFF;
+}
+.btn-primary:hover {
+  background: var(--accent-blue-hover);
+  border-color: var(--accent-blue-hover);
+}
+.btn-dark {
+  background: var(--ink-primary);
+  border-color: var(--ink-primary);
+  color: #FFFFFF;
+}
+.btn-dark:hover { background: #2E323B; border-color: #2E323B; }
+.btn-danger {
+  background: var(--sem-red-soft);
+  border-color: #E4C8C8;
+  color: var(--sem-red);
+}
+.btn-sm { height: 32px; padding: 0 11px; font-size: 12px; }
+
+/* State Tag Pill */
+.state-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--sem-sage-soft);
+  color: var(--sem-sage);
+}
+.state-pill.hot { background: var(--sem-warm-soft); color: var(--sem-warm); }
+.state-pill.sleep { background: var(--sem-slate-soft); color: var(--sem-slate); }
+.state-pill.alert { background: var(--sem-red-soft); color: var(--sem-red); }
+.state-pill.blue { background: var(--accent-blue-soft); color: var(--accent-blue); }
+.state-pill.steel { background: var(--sem-steel-soft); color: var(--sem-steel); }
+
+/* Pet Identity & Vitals */
+.pet-header-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.pet-name-big {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  margin: 0;
+  line-height: 1.2;
+}
+.pet-meta-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+.vitals-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+.vital-box {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  padding: 11px 12px;
+}
+.vital-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  margin-bottom: 8px;
+}
+.vital-val {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.bar-track {
+  height: 5px;
+  border-radius: 99px;
+  background: #DFE3E8;
+  overflow: hidden;
+}
+.bar-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--ink-primary);
+  transition: width 260ms var(--ease);
+}
+.bar-fill.sage { background: var(--sem-sage); }
+.bar-fill.blue { background: var(--accent-blue); }
+.bar-fill.warm { background: var(--sem-warm); }
+.bar-fill.slate { background: var(--sem-slate); }
+
+/* 2x2 Physical Sensor Instrument Cluster */
+.sensor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.sensor-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 132px;
+}
+.sensor-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sensor-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.sensor-chip {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--ink-muted);
+  background: var(--bg-recessed);
+  padding: 2px 7px;
+  border-radius: 4px;
+}
+.sensor-readout {
+  margin: 10px 0 6px;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sensor-big {
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--ink-primary);
+  line-height: 1.1;
+}
+.sensor-sub {
+  font-size: 13px;
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+.sensor-foot {
+  font-size: 12px;
+  color: var(--ink-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Scenario Segmented Deck */
+.scenario-bar {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 16px 20px;
+}
+.scenario-pills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.sc-btn {
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 9px 12px;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: all 150ms var(--ease);
+}
+.sc-btn:hover { background: var(--bg-recessed); border-color: var(--border-strong); }
+.sc-btn.active {
+  background: var(--ink-primary);
+  color: #FFFFFF;
+  border-color: var(--ink-primary);
+}
+.scenario-note {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+/* Underline Workspace Tabs */
+.tabs-nav {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  border-bottom: 1px solid var(--border-hairline);
+  margin: 28px 0 20px;
+  overflow-x: auto;
+}
+.tab-link {
+  border: none;
+  background: transparent;
+  padding: 12px 2px;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  position: relative;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transition: color 150ms var(--ease);
+}
+.tab-link:hover { color: var(--ink-primary); }
+.tab-link.active {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+.tab-link.active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--ink-primary);
+}
+.tab-count {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-recessed);
+  color: var(--ink-secondary);
+}
+.tab-panel { display: none; }
+.tab-panel.active { display: block; }
+
+/* Workspace Grids */
+.split-7-5 {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: 20px;
+  align-items: start;
+}
+.split-5-7 {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 20px;
+  align-items: start;
+}
+.split-6-6 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  align-items: start;
+}
+
+/* Map */
+#cityMap {
+  width: 100%;
+  height: 440px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: #EAECEF;
+  z-index: 1;
+}
+
+/* City Dex Grid */
+.dex-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.dex-card {
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  padding: 12px 13px;
+  background: var(--bg-canvas);
+  cursor: pointer;
+  transition: all 150ms var(--ease);
+  text-align: left;
+}
+.dex-card:hover { border-color: var(--border-strong); background: var(--bg-surface); }
+.dex-card.unlocked {
+  background: var(--bg-surface);
+  border-color: #CBD7F3;
+}
+.dex-card.current {
+  border-color: var(--accent-blue);
+  box-shadow: 0 0 0 1px var(--accent-blue);
+}
+.dex-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.dex-city { font-weight: 600; font-size: 14px; color: var(--ink-primary); }
+.dex-rarity {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--bg-recessed);
+  color: var(--ink-muted);
+}
+.dex-card.unlocked .dex-rarity {
+  background: var(--accent-blue-soft);
+  color: var(--accent-blue);
+}
+.dex-pet { font-size: 13px; color: var(--ink-primary); margin-top: 5px; font-weight: 500; }
+.dex-meta { font-size: 11px; color: var(--ink-muted); margin-top: 3px; }
+
+/* Snacks Bar */
+.snack-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.snack-tag {
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-recessed);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-hairline);
+  cursor: pointer;
+  transition: all 140ms var(--ease);
+}
+.snack-tag:hover { background: var(--bg-surface); border-color: var(--border-strong); }
+
+/* Visits & Voice Postcard */
+.friend-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.friend-card {
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  padding: 12px;
+  background: var(--bg-canvas);
+  cursor: pointer;
+  transition: all 150ms var(--ease);
+}
+.friend-card:hover { background: var(--bg-surface); border-color: var(--border-strong); }
+.friend-card.selected {
+  background: var(--bg-surface);
+  border-color: var(--accent-blue);
+  box-shadow: 0 0 0 1px var(--accent-blue);
+}
+.field { margin-bottom: 12px; }
+.field label {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  margin-bottom: 5px;
+}
+.input, .textarea, .select {
+  width: 100%;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-control);
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  padding: 9px 12px;
+  transition: border-color 150ms var(--ease);
+}
+.input:focus, .textarea:focus, .select:focus {
+  outline: none;
+  border-color: var(--accent-blue);
+  background: var(--bg-surface);
+}
+.textarea { resize: vertical; min-height: 68px; }
+
+.visit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.visit-item {
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  padding: 15px 16px;
+  background: var(--bg-surface);
+}
+.visit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.visit-route {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.visit-msg {
+  font-size: 13px;
+  color: var(--ink-secondary);
+  margin: 8px 0 12px;
+}
+.wave-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.wave-bars {
+  display: flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 28px;
+  flex: 1;
+}
+.wave-bar {
+  flex: 1;
+  background: #B9C1CD;
+  border-radius: 2px;
+  min-height: 4px;
+  transition: background 140ms var(--ease);
+}
+.visit-item.playing .wave-bar { background: var(--accent-blue); }
+
+/* BLE StreetPass Radar & Frame Inspector */
+.radar-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+.adv-box {
+  width: 100%;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  padding: 14px;
+}
+.adv-hex-raw {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  word-break: break-all;
+  color: var(--ink-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-top: 8px;
+}
+.adv-segments {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.adv-seg {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.adv-seg-k { font-size: 10px; color: var(--ink-muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.adv-seg-v { font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--ink-primary); margin-top: 2px; }
+
+.pass-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pass-card {
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  padding: 14px 16px;
+  background: var(--bg-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* Telemetry Chart & Event Log */
+.chart-box {
+  width: 100%;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  padding: 14px;
+}
+.legend-row {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.legend-dot {
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+  display: inline-block;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.config-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.event-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 350px;
+  overflow-y: auto;
+}
+.event-row {
+  border-bottom: 1px solid var(--border-hairline);
+  padding: 8px 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+.event-row:last-child { border-bottom: none; }
+.event-time { color: var(--ink-muted); font-family: var(--font-mono); white-space: nowrap; }
+.kv-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+.kv-item {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.kv-k { font-size: 11px; color: var(--ink-muted); }
+.kv-v { font-size: 13px; font-weight: 600; color: var(--ink-primary); margin-top: 2px; word-break: break-all; }
+
+/* Toast */
+.toast {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 90;
+  background: var(--ink-primary);
+  color: #FFFFFF;
+  font-size: 13px;
+  padding: 11px 16px;
+  border-radius: 10px;
+  opacity: 0;
+  transform: translateY(10px);
+  pointer-events: none;
+  transition: all 180ms var(--ease);
+  max-width: 380px;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+
+@media (max-width: 1080px) {
+  .hero-grid, .split-7-5, .split-5-7, .split-6-6 { grid-template-columns: 1fr; }
+  .vitals-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .container { padding: 16px 14px 44px; }
+  .topbar-inner { padding: 0 14px; height: auto; padding-top: 10px; padding-bottom: 10px; flex-wrap: wrap; }
+  .sensor-grid, .dex-grid, .friend-grid, .config-grid, .kv-grid, .adv-segments, .scenario-pills { grid-template-columns: 1fr; }
+  .control-deck { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="3" width="16" height="18" rx="4"/>
+          <rect x="7.5" y="6.5" width="9" height="6.5" rx="1.5"/>
+          <circle cx="9.5" cy="16.5" r="1"/>
+          <circle cx="14.5" cy="16.5" r="1"/>
+        </svg>
+      </span>
+      <span class="brand-title">现世拓麻歌子</span>
+      <span class="brand-sub">4G · BLE · STM32</span>
+    </div>
+    <div class="top-controls">
+      <div class="seg-switch" id="deviceSwitcher" role="group" aria-label="切换掌机设备"></div>
+      <div class="link-pill tnum" id="mqttBadge">
+        <span class="status-dot" id="mqttDot"></span>
+        <span id="mqttText">链路检测中</span>
+      </div>
+      <a class="link-pill" href="api/export/pet_journal.csv" download="geo_pet_journal.csv">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        导出日记 CSV
+      </a>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+  <!-- Hero Split Stage -->
+  <section class="hero-grid">
+    <!-- Left: Handheld 160x128 Mirror + Tactile Controls -->
+    <div class="card">
+      <div class="card-header" style="margin-bottom:12px;">
+        <div>
+          <div class="eyebrow">ST7735S 1.8" TFT 实时掌机镜像</div>
+          <div class="card-title">160 × 128 像素宠物舞台</div>
+        </div>
+        <span class="state-pill" id="petStatePill">AWAKE · 清醒</span>
+      </div>
+
+      <div class="handheld-bezel">
+        <div class="bezel-top">
+          <span class="mono tnum" id="lcdMetaLine">TAB: PET · 160x128 RGB565</span>
+          <div class="led-row">
+            <span class="hw-led" id="ledGreen"><i></i>PB0</span>
+            <span class="hw-led" id="ledBlue"><i></i>PB7</span>
+            <span class="hw-led" id="ledRed"><i></i>PB14</span>
+          </div>
+        </div>
+        <div class="lcd-viewport">
+          <canvas id="lcdCanvas" width="480" height="384"></canvas>
+        </div>
+      </div>
+
+      <div class="speech-box">
+        <span class="speech-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        </span>
+        <div class="speech-text" id="petSpeechText">正在同步宠物语音与物理传感器状态...</div>
+      </div>
+
+      <div class="control-deck">
+        <div class="joy-grid" role="group" aria-label="五向摇杆控制">
+          <span></span>
+          <button class="joy-btn" data-joy="UP" title="摇杆上移">▲</button>
+          <span></span>
+          <button class="joy-btn" data-joy="LEFT" title="切换上一页签">◀</button>
+          <button class="joy-btn center" data-joy="CENTER" title="摇杆按下确认">OK</button>
+          <button class="joy-btn" data-joy="RIGHT" title="切换下一页签">▶</button>
+          <span></span>
+          <button class="joy-btn" data-joy="DOWN" title="摇杆下移">▼</button>
+          <span></span>
+        </div>
+        <div class="quick-actions">
+          <button class="btn btn-primary" id="btnFeed">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8h1a4 4 0 0 1 0 8h-1"/><path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/></svg>
+            投喂零食
+          </button>
+          <button class="btn" id="btnPet">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+            抚摸互动
+          </button>
+          <button class="btn" id="btnWalk">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="4" r="2"/><path d="M7 21l3-6 2 2 2-5-4-3-3 3"/><path d="M15 21l-1-5"/></svg>
+            遛弯 +25 步
+          </button>
+          <button class="btn" id="btnQuickPass">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/></svg>
+            触发擦肩
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right: Vitals + 4 Precision Physical Sensors + Scenario Bar -->
+    <div class="stack">
+      <div class="card">
+        <div class="pet-header-row">
+          <div>
+            <div class="eyebrow">PHYSICAL TELEMETRY PET CONSOLE</div>
+            <h1 class="pet-name-big" id="petNameTitle">糯米团</h1>
+            <div class="pet-meta-line tnum">
+              <span id="petStageLabel">Lv.2 · 像素幼猫</span>
+              <span>·</span>
+              <span id="petCityLabel">上海 · 陆家嘴</span>
+              <span>·</span>
+              <span id="petStatsBrief">图鉴 1/10 · 擦肩 0 次</span>
+            </div>
+          </div>
+          <div style="text-align:right;">
+            <div class="eyebrow">经验值 XP</div>
+            <div class="tnum" style="font-size:20px;font-weight:600;" id="petXpLabel">68</div>
+          </div>
+        </div>
+
+        <div class="vitals-grid tnum">
+          <div class="vital-box">
+            <div class="vital-head"><span>饱食度</span><span class="vital-val" id="vHunger">82%</span></div>
+            <div class="bar-track"><div class="bar-fill sage" id="bHunger" style="width:82%"></div></div>
+          </div>
+          <div class="vital-box">
+            <div class="vital-head"><span>心情值</span><span class="vital-val" id="vMood">86%</span></div>
+            <div class="bar-track"><div class="bar-fill blue" id="bMood" style="width:86%"></div></div>
+          </div>
+          <div class="vital-box">
+            <div class="vital-head"><span>精力值</span><span class="vital-val" id="vEnergy">84%</span></div>
+            <div class="bar-track"><div class="bar-fill slate" id="bEnergy" style="width:84%"></div></div>
+          </div>
+          <div class="vital-box">
+            <div class="vital-head"><span>亲密度</span><span class="vital-val" id="vIntimacy">42%</span></div>
+            <div class="bar-track"><div class="bar-fill warm" id="bIntimacy" style="width:42%"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2x2 Physical Sensor Cluster -->
+      <div class="sensor-grid tnum">
+        <div class="sensor-card">
+          <div class="sensor-top">
+            <span class="sensor-label">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg>
+              环境温湿度
+            </span>
+            <span class="sensor-chip">AHT20 · 0x38</span>
+          </div>
+          <div class="sensor-readout">
+            <span class="sensor-big" id="sTemp">24.4°C</span>
+            <span class="sensor-sub" id="sHumi">51.8% RH</span>
+          </div>
+          <div class="sensor-foot">
+            <span id="sTempDesc">舒适区间，未触发出汗吐槽</span>
+            <span class="mono" id="sTempTh">&gt;29.5°C</span>
+          </div>
+        </div>
+
+        <div class="sensor-card">
+          <div class="sensor-top">
+            <span class="sensor-label">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></svg>
+              环境光照作息
+            </span>
+            <span class="sensor-chip">GL5528 · PC5</span>
+          </div>
+          <div class="sensor-readout">
+            <span class="sensor-big" id="sLightV">1.06 V</span>
+            <span class="sensor-sub" id="sLightLux">430 lux</span>
+          </div>
+          <div class="sensor-foot">
+            <span id="sLightLabel">室内自然光 · 清醒活跃</span>
+            <span class="mono" id="sLightTh">暗≥2.35V</span>
+          </div>
+        </div>
+
+        <div class="sensor-card">
+          <div class="sensor-top">
+            <span class="sensor-label">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+              三轴遛弯计步
+            </span>
+            <span class="sensor-chip">LIS2DH12 · 0x19</span>
+          </div>
+          <div class="sensor-readout">
+            <span class="sensor-big" id="sSteps">148 步</span>
+            <span class="sensor-sub" id="sAccG">1.00 g</span>
+          </div>
+          <div class="sensor-foot">
+            <span id="sTotalSteps">累计步行 148 步</span>
+            <span>轻晃陪玩 / 摔落头晕</span>
+          </div>
+        </div>
+
+        <div class="sensor-card">
+          <div class="sensor-top">
+            <span class="sensor-label">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+              定位与无线链路
+            </span>
+            <span class="sensor-chip">EC200U · 4G/BLE</span>
+          </div>
+          <div class="sensor-readout">
+            <span class="sensor-big" id="sRsrp">-85 dBm</span>
+            <span class="sensor-sub" id="sSinr">SINR 15.8 dB</span>
+          </div>
+          <div class="sensor-foot">
+            <span id="sLocMeta">GNSS 11星 · 31.2046, 121.5876</span>
+            <span class="mono" id="sBleMini">BLE 0xFFF0</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 6-Scenario Interactive Physical Driver Bar -->
+      <div class="scenario-bar">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div>
+            <div class="eyebrow">物理世界联动场景演练</div>
+            <div style="font-size:13px;color:var(--ink-secondary);margin-top:2px;">点击下方任一物理刺激，直接驱动当前选中掌机的传感器状态、像素画面与 4G/BLE 交互</div>
+          </div>
+        </div>
+        <div class="scenario-pills" id="scenarioBar">
+          <button class="sc-btn" data-scenario="reset">舒适重置</button>
+          <button class="sc-btn" data-scenario="heat_wave">32.4°C 热出汗 TTS 吐槽</button>
+          <button class="sc-btn" data-scenario="lights_out">GL5528 关灯盖被睡觉</button>
+          <button class="sc-btn" data-scenario="city_walk">LIS2DH12 遛弯 + 游成都</button>
+          <button class="sc-btn" data-scenario="cross_city_visit">4G 跨城语音明信片</button>
+          <button class="sc-btn" data-scenario="ble_streetpass">BLE 3DS 街头擦肩</button>
+        </div>
+        <div class="scenario-note" id="scenarioNote">就绪（支持同时控制公网演练掌机与在线 STM32 真机）</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4 Clean Underline Workspace Tabs -->
+  <nav class="tabs-nav" id="workspaceTabs" aria-label="功能视图切换">
+    <button class="tab-link active" data-tab="dex">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+      城市限定图鉴
+      <span class="tab-count tnum" id="cntDex">2/10</span>
+    </button>
+    <button class="tab-link" data-tab="visit">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
+      4G 跨城串门与语音
+      <span class="tab-count tnum" id="cntVisit">3</span>
+    </button>
+    <button class="tab-link" data-tab="pass">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/></svg>
+      BLE 街头擦肩广场
+      <span class="tab-count tnum" id="cntPass">2</span>
+    </button>
+    <button class="tab-link" data-tab="telemetry">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/></svg>
+      物理遥测与硬件配置
+      <span class="tab-count tnum" id="cntEvents">0</span>
+    </button>
+  </nav>
+
+  <!-- TAB 1: City Atlas & Limited Dex -->
+  <section class="tab-panel active" id="panel-dex">
+    <div class="split-7-5">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="eyebrow">GNSS / LBS GEO-ATLAS</div>
+            <div class="card-title">中国十城限定图鉴出行地图</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button class="btn btn-sm" id="btnTileToggle">切换 OSM 底图</button>
+          </div>
+        </div>
+        <div id="cityMap"></div>
+        <div style="margin-top:10px;font-size:12px;color:var(--ink-secondary);display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+          <span>点击地图任意城市节点或右侧图鉴卡片，即可模拟跨城抵达并解锁对应城市精灵与特产零食。</span>
+          <span class="mono tnum" id="mapCoordTip">31.204620, 121.587610</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="eyebrow">LIMITED PIXEL PET DEX</div>
+            <div class="card-title">限定精灵图鉴与特产背包</div>
+          </div>
+          <span class="state-pill blue tnum" id="dexProgressPill">已解锁 2 / 10</span>
+        </div>
+        <div class="dex-grid" id="dexGrid"></div>
+        <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-hairline);">
+          <div class="eyebrow">特产零食背包（点击直接投喂）</div>
+          <div class="snack-tags" id="snackBag"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: 4G Cross-City Visiting & Voice Postcards -->
+  <section class="tab-panel" id="panel-visit">
+    <div class="split-5-7">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="eyebrow">4G CAT.1 VOICE POSTCARD STUDIO</div>
+            <div class="card-title">跨城串门与语音明信片寄送</div>
+          </div>
+        </div>
+
+        <div class="eyebrow" style="margin-bottom:8px;">选择跨城串门好友</div>
+        <div class="friend-grid" id="friendGrid"></div>
+
+        <div class="field">
+          <label for="visitMsgInput">随信文字留言</label>
+          <textarea class="textarea" id="visitMsgInput" placeholder="例如：刚在上海吃完生煎小鱼干，给你捎段语音来串门！"></textarea>
+        </div>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <button class="btn" id="btnRecBrowser">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+            <span id="recBtnLabel">网页麦克风录音 (8kHz)</span>
+          </button>
+          <button class="btn btn-primary" id="btnSendVisit">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+            4G 寄出语音明信片
+          </button>
+        </div>
+
+        <div style="font-size:12px;color:var(--ink-secondary);margin-bottom:12px;" id="recStatusText">
+          未录制人声时，将自动附带对应城市的 8kHz 风铃语音明信片（真机喇叭直接可播）。
+        </div>
+
+        <div style="padding-top:12px;border-top:1px solid var(--border-hairline);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <span style="font-size:12px;color:var(--ink-secondary);">远控在线真机 MIC1 现场录 3 秒寄出</span>
+          <button class="btn btn-sm" id="btnDeviceMicRec">触发真机 MIC1 录音寄信</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="eyebrow">HTTP 206 RANGE STREAMING MAILBOX</div>
+            <div class="card-title">跨城语音明信片收发记录</div>
+          </div>
+          <span class="tnum" style="font-size:12px;color:var(--ink-muted);" id="visitCountNote">共 3 封</span>
+        </div>
+        <div class="visit-list" id="visitList"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: BLE StreetPass Plaza -->
+  <section class="tab-panel" id="panel-pass">
+    <div class="split-5-7">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="eyebrow">3DS-STYLE BLE STREETPASS · GATT 0xFFF0</div>
+            <div class="card-title">近距蓝牙擦肩雷达与 31B 广播帧</div>
+          </div>
+          <span class="state-pill steel mono" id="bleModePill">ADV_GATT_SERVER</span>
+        </div>
+
+        <div class="radar-wrap">
+          <svg width="240" height="240" viewBox="0 0 240 240" id="bleRadarSvg" aria-label="BLE 街头擦肩雷达">
+            <circle cx="120" cy="120" r="106" fill="#F8F9FB" stroke="#E2E6EC" stroke-width="1"/>
+            <circle cx="120" cy="120" r="72" fill="none" stroke="#E2E6EC" stroke-width="1" stroke-dasharray="3 4"/>
+            <circle cx="120" cy="120" r="38" fill="none" stroke="#E2E6EC" stroke-width="1"/>
+            <line x1="120" y1="14" x2="120" y2="226" stroke="#EBEEF2" stroke-width="1"/>
+            <line x1="14" y1="120" x2="226" y2="120" stroke="#EBEEF2" stroke-width="1"/>
+            <g id="radarSweepGroup">
+              <path d="M120,120 L120,14 A106,106 0 0,1 195,45 Z" fill="rgba(62,106,225,0.08)"/>
+              <line x1="120" y1="120" x2="120" y2="14" stroke="#3E6AE1" stroke-width="1.4" opacity="0.65"/>
+            </g>
+            <g id="radarBlips"></g>
+            <circle cx="120" cy="120" r="6" fill="#171A20"/>
+            <circle cx="120" cy="120" r="11" fill="none" stroke="#171A20" stroke-width="1" opacity="0.25"/>
+          </svg>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+            <button class="btn btn-primary" id="btnWebBluetooth">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/></svg>
+              Web Bluetooth 直连真机擦肩
+            </button>
+            <button class="btn" id="btnSimPass">模拟邻近掌机擦肩握手</button>
+          </div>
+
+          <div class="adv-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span class="eyebrow">31-BYTE CUSTOM ADV PACKET</span>
+              <span class="mono tnum" style="font-size:11px;color:var(--ink-secondary);" id="advByteLen">27 / 31 Bytes</span>
+            </div>
+            <div class="adv-hex-raw" id="advHexRaw">0201060C09554B5045545F4D4F4348490AFF554B01...</div>
+            <div class="adv-segments" id="advSegments"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="eyebrow">STREETPASS EXCHANGE LOG</div>
+            <div class="card-title">街头擦肩好友名片与伴手礼墙</div>
+          </div>
+          <span class="tnum" style="font-size:12px;color:var(--ink-muted);" id="passCountLabel">累计 2 位</span>
+        </div>
+        <div class="pass-list" id="passList"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: Telemetry Chart & Hardware Configuration -->
+  <section class="tab-panel" id="panel-telemetry">
+    <div class="card" style="margin-bottom:20px;">
+      <div class="card-header">
+        <div>
+          <div class="eyebrow">REAL-TIME SENSOR TIMELINE</div>
+          <div class="card-title">物理传感器采样曲线（温度 / 湿度 / 光照电压）</div>
+        </div>
+        <span class="mono tnum" style="font-size:12px;color:var(--ink-muted);" id="chartPointsNote">0 samples</span>
+      </div>
+      <div class="chart-box">
+        <div class="legend-row">
+          <span><i class="legend-dot" style="background:#B86B43;"></i>AHT20 温度 (°C)</span>
+          <span><i class="legend-dot" style="background:#3E6AE1;"></i>AHT20 湿度 (%RH)</span>
+          <span><i class="legend-dot" style="background:#5A6782;"></i>GL5528 光敏电压 (V × 20)</span>
+        </div>
+        <svg id="telemetrySvg" viewBox="0 0 860 210" width="100%" height="210" style="display:block;"></svg>
+      </div>
+    </div>
+
+    <div class="split-6-6">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="eyebrow">4G MQTT REMOTE THRESHOLDS &amp; TTS</div>
+            <div class="card-title">传感器联动阈值与中文 TTS 远程下发</div>
+          </div>
+        </div>
+        <div class="config-grid">
+          <div class="field">
+            <label for="cfgHotTemp">高温出汗阈值 (°C)</label>
+            <input class="input tnum" id="cfgHotTemp" type="number" step="0.5" min="20" max="45" value="29.5">
+          </div>
+          <div class="field">
+            <label for="cfgColdTemp">低温围巾阈值 (°C)</label>
+            <input class="input tnum" id="cfgColdTemp" type="number" step="0.5" min="0" max="22" value="15.0">
+          </div>
+          <div class="field">
+            <label for="cfgHumidHi">潮湿撑伞阈值 (%RH)</label>
+            <input class="input tnum" id="cfgHumidHi" type="number" step="1" min="55" max="98" value="78">
+          </div>
+          <div class="field">
+            <label for="cfgDarkV">关灯睡觉阈值 (V)</label>
+            <input class="input tnum" id="cfgDarkV" type="number" step="0.05" min="1.6" max="3.2" value="2.35">
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;margin-bottom:16px;">
+          <button class="btn btn-dark" id="btnSaveConfig">下发阈值至掌机</button>
+          <span style="font-size:12px;color:var(--ink-muted);">经 4G MQTT 实时生效并写入 /flash</span>
+        </div>
+
+        <div style="padding-top:14px;border-top:1px solid var(--border-hairline);">
+          <div class="field">
+            <label for="ttsCustomInput">自定义中文 TTS 语音播报（通过 EC200U 喇叭朗读）</label>
+            <div style="display:flex;gap:8px;">
+              <input class="input" id="ttsCustomInput" type="text" maxlength="60" placeholder="输入想让电子宠物说的话，例如：记得喝水休息一下哦！">
+              <button class="btn btn-primary" id="btnSendTts">播报</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="kv-grid tnum" id="hwHealthGrid"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="eyebrow">CHRONOLOGICAL EVENT STREAM</div>
+            <div class="card-title">系统物理联动与通信事件流</div>
+          </div>
+        </div>
+        <div class="event-feed" id="eventFeed"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="vendor/leaflet.min.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  const STATE_META = {
+    AWAKE: { label: "清醒活跃", cls: "" },
+    HOT_SWEAT: { label: "高温出汗", cls: "hot" },
+    COLD_SHIVER: { label: "低温裹围巾", cls: "steel" },
+    HUMID_UMBRELLA: { label: "潮湿撑小伞", cls: "steel" },
+    SLEEPING: { label: "关灯盖被睡觉", cls: "sleep" },
+    WALKING: { label: "三轴遛弯中", cls: "blue" },
+    DIZZY: { label: "跌落头晕", cls: "alert" },
+    VISITING: { label: "4G 跨城串门", cls: "blue" },
+    STREETPASS: { label: "BLE 街头擦肩", cls: "blue" },
+    RECORDING_VOICE: { label: "MIC1 录音中", cls: "alert" },
+    PLAYING_VOICE: { label: "播放原声留言", cls: "blue" }
+  };
+
+  let appState = null;
+  let selectedDeviceId = "";
+  let selectedFriendId = "friend_pet_bj";
+  let activeTab = "dex";
+  let map = null;
+  let tileLayer = null;
+  let useOsmTiles = false;
+  let cityMarkers = [];
+  let petMarker = null;
+  let currentAudio = null;
+  let playingVisitId = null;
+  let recordedWavB64 = null;
+  let isRecordingBrowser = false;
+  let audioCtx = null;
+  let recStream = null;
+  let recNode = null;
+  let recChunks = [];
+  let recSampleRate = 48000;
+  let animTick = 0;
+  let cfgDirty = false;
+
+  function escapeHtml(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function safeHttpUrl(url) {
+    const s = String(url || "").trim();
+    if (!s) return "#";
+    if (/^(https?:\/\/|api\/|\/)/i.test(s) && !/^javascript:/i.test(s)) return s;
+    return "#";
+  }
+
+  function fmtTime(ts) {
+    if (!ts) return "--:--:--";
+    const d = new Date(Number(ts) * 1000);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = String(msg || "");
+    el.classList.add("show");
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => el.classList.remove("show"), 3200);
+  }
+
+  async function postJson(url, payload) {
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {})
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    return data;
+  }
+
+  function getActivePet() {
+    if (!appState || !appState.pets || !appState.pets.length) return null;
+    if (selectedDeviceId) {
+      const hit = appState.pets.find((p) => p.device_id === selectedDeviceId);
+      if (hit) return hit;
+    }
+    const realOnline = appState.pets.find((p) => !p.is_demo && p.online);
+    const chosen = realOnline || appState.pets[0];
+    selectedDeviceId = chosen.device_id;
+    return chosen;
+  }
+
+  /* ======================== ST7735S 160x128 Pixel Mirror ======================== */
+  function drawLcdMirror() {
+    const canvas = document.getElementById("lcdCanvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    const pet = getActivePet();
+    const S = 3; // 160*3=480, 128*3=384
+    const px = (x, y, w, h, color) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.round(x * S), Math.round(y * S), Math.round(w * S), Math.round(h * S));
+    };
+    const txt = (str, x, y, color, size = 10, bold = false) => {
+      ctx.fillStyle = color;
+      ctx.font = `${bold ? "600 " : ""}${size * S * 0.72}px ui-monospace, Menlo, monospace`;
+      ctx.fillText(String(str), x * S, (y + 8) * S);
+    };
+
+    const st = pet ? pet.state : "AWAKE";
+    const tab = pet ? Number(pet.ui_tab || 0) : 0;
+    const sel = pet ? Number(pet.ui_sel || 0) : 0;
+    const tabNames = ["PET", "CARE", "VISIT", "DEX", "PASS"];
+
+    // Background matched to bright Tesla-light ST7735 palette (except dark sleep)
+    let bg = "#F7F8FA";
+    let hdr = "#171A20";
+    if (st === "SLEEPING") { bg = "#1A2230"; hdr = "#111722"; }
+    else if (st === "HOT_SWEAT") { bg = "#FCF5F1"; hdr = "#8D4C2D"; }
+    else if (st === "COLD_SHIVER") { bg = "#F0F5FA"; hdr = "#375674"; }
+    else if (st === "HUMID_UMBRELLA") { bg = "#EFF4F8"; hdr = "#3A5A78"; }
+    else if (st === "STREETPASS" || st === "VISITING") { bg = "#F1F4FC"; hdr = "#2C4DA8"; }
+
+    px(0, 0, 160, 128, bg);
+    px(0, 0, 160, 14, hdr);
+
+    const city = pet ? pet.current_city : "SH";
+    const lv = pet ? pet.level : 2;
+    txt(`${city} LV${lv}`, 4, 2, "#FFFFFF", 9, true);
+    txt(tabNames[tab % 5], 68, 2, "#D5E2FF", 9, true);
+    txt(pet && pet.net_online ? "4G" : "--", 118, 2, pet && pet.net_online ? "#7BD3B6" : "#A0A6B0", 9, true);
+    txt(pet && pet.ble_ready ? "BT" : "--", 140, 2, pet && pet.ble_ready ? "#93B7FF" : "#A0A6B0", 9, true);
+
+    if (tab === 0) {
+      // Main Pet Stage
+      const ground = st === "SLEEPING" ? "#263144" : "#E5E9F0";
+      px(0, 92, 160, 2, ground);
+      const bob = (st === "WALKING" || st === "AWAKE" || st === "STREETPASS") ? Math.round(Math.sin(animTick * 0.28) * 1.6) : 0;
+      const cx = 80;
+      const cy = 62 + bob;
+
+      // Pixel Cat Sprite (matching gp_lcd.py geometry)
+      const bodyC = st === "HOT_SWEAT" ? "#F7DDD1" : (st === "COLD_SHIVER" ? "#DCE9F7" : "#FFFFFF");
+      const outC = st === "SLEEPING" ? "#D5DFEE" : "#171A20";
+      const earC = "#E6A5AE";
+
+      // Ears
+      px(cx - 17, cy - 23, 8, 9, outC);
+      px(cx - 15, cy - 21, 5, 6, earC);
+      px(cx + 9, cy - 23, 8, 9, outC);
+      px(cx + 10, cy - 21, 5, 6, earC);
+
+      // Head
+      px(cx - 19, cy - 15, 38, 26, outC);
+      px(cx - 17, cy - 13, 34, 22, bodyC);
+
+      // Body
+      px(cx - 14, cy + 11, 28, 17, outC);
+      px(cx - 12, cy + 12, 24, 15, bodyC);
+
+      // Paws
+      const stepOff = st === "WALKING" ? (Math.floor(animTick / 4) % 2 === 0 ? -2 : 2) : 0;
+      px(cx - 11 + stepOff, cy + 27, 7, 4, outC);
+      px(cx + 4 - stepOff, cy + 27, 7, 4, outC);
+
+      // Tail
+      const tw = Math.floor(animTick / 6) % 2 === 0 ? 0 : 2;
+      px(cx + 14, cy + 17 - tw, 8, 4, outC);
+      px(cx + 20, cy + 13 - tw, 4, 6, outC);
+
+      // Face
+      if (st === "SLEEPING") {
+        px(cx - 10, cy - 4, 6, 2, "#465266");
+        px(cx + 4, cy - 4, 6, 2, "#465266");
+        px(cx - 18, cy + 12, 36, 17, "#4C6A99");
+        px(cx - 16, cy + 14, 32, 3, "#8CA9D4");
+        const zOff = (animTick % 16) * 0.4;
+        txt("Z", cx + 22, cy - 16 - zOff, "#9FB8E6", 10, true);
+        txt("z", cx + 31, cy - 22 - zOff, "#7A95C7", 8, true);
+      } else if (st === "DIZZY") {
+        txt("@", cx - 10, cy - 8, "#B54949", 10, true);
+        txt("@", cx + 4, cy - 8, "#B54949", 10, true);
+        txt("*", cx - 24, cy - 24, "#C58D32", 9, true);
+        txt("*", cx + 20, cy - 24, "#C58D32", 9, true);
+      } else {
+        const blink = (animTick % 44) === 0;
+        if (blink) {
+          px(cx - 10, cy - 4, 5, 2, "#171A20");
+          px(cx + 5, cy - 4, 5, 2, "#171A20");
+        } else {
+          px(cx - 10, cy - 6, 5, 6, "#171A20");
+          px(cx + 5, cy - 6, 5, 6, "#171A20");
+          px(cx - 9, cy - 5, 2, 2, "#FFFFFF");
+          px(cx + 6, cy - 5, 2, 2, "#FFFFFF");
+        }
+        px(cx - 14, cy + 1, 4, 2, "#E4A0A9");
+        px(cx + 10, cy + 1, 4, 2, "#E4A0A9");
+        px(cx - 2, cy + 1, 4, 2, "#171A20");
+      }
+
+      // Physical World State Overlays
+      if (st === "HOT_SWEAT") {
+        const dropY = (animTick % 10) * 0.9;
+        px(cx + 19, cy - 11 + dropY, 3, 6, "#3E6AE1");
+        px(cx + 25, cy - 4 + dropY * 0.7, 3, 5, "#3E6AE1");
+        px(136, 24, 6, 22, "#B86B43");
+        px(134, 43, 10, 10, "#B86B43");
+      } else if (st === "COLD_SHIVER") {
+        px(cx - 14, cy + 8, 28, 5, "#B54949");
+        px(cx + 5, cy + 12, 5, 9, "#B54949");
+      } else if (st === "HUMID_UMBRELLA") {
+        px(cx - 26, cy - 31, 52, 6, "#4C759A");
+        px(cx - 20, cy - 35, 40, 4, "#4C759A");
+        px(cx - 1, cy - 25, 2, 22, "#5C5E62");
+      } else if (st === "STREETPASS") {
+        const r = 26 + (animTick % 12);
+        ctx.strokeStyle = "#3E6AE1";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx * S, cy * S, r * S, 0, Math.PI * 2);
+        ctx.stroke();
+        txt("STREETPASS!", 40, 20, "#3E6AE1", 9, true);
+      } else if (st === "RECORDING_VOICE") {
+        px(12, 22, 8, 8, "#B54949");
+        txt("REC MIC1", 24, 21, "#B54949", 9, true);
+      }
+
+      // Left Telemetry Mini-Readout
+      const tC = pet ? Number(pet.temp_c).toFixed(1) : "24.4";
+      const hP = pet ? Math.round(Number(pet.humi_pct)) : 52;
+      const stp = pet ? Number(pet.daily_steps) : 0;
+      const ink = st === "SLEEPING" ? "#C8D5EA" : "#4E5560";
+      txt(`${tC}C`, 6, 22, ink, 9, true);
+      txt(`${hP}%`, 6, 33, ink, 9, false);
+      txt(`S:${stp}`, 6, 44, ink, 9, false);
+
+      // Bottom Mini Bars
+      px(0, 96, 160, 32, st === "SLEEPING" ? "#131A26" : "#FFFFFF");
+      const hV = pet ? pet.hunger : 80;
+      const mV = pet ? pet.mood : 85;
+      const eV = pet ? pet.energy : 84;
+      const drawBar = (lbl, val, bx, col) => {
+        txt(lbl, bx, 99, ink, 8, true);
+        px(bx, 108, 44, 4, st === "SLEEPING" ? "#2E3B50" : "#E5E8EC");
+        px(bx, 108, Math.round(44 * Math.min(100, val) / 100), 4, col);
+      };
+      drawBar("HNG", hV, 6, "#4A7C6F");
+      drawBar("MOD", mV, 58, "#3E6AE1");
+      drawBar("ENG", eV, 110, "#5A6782");
+      txt((pet && pet.status_ascii) || "READY", 6, 116, st === "SLEEPING" ? "#93B7FF" : "#171A20", 8, true);
+    } else if (tab === 1) {
+      txt("CARE MENU", 8, 20, "#171A20", 10, true);
+      ["FEED SNACK", "PET & PURR", "TTS REPORT", "SYNC 4G"].forEach((item, i) => {
+        if (i === sel % 4) px(6, 36 + i * 20, 148, 16, "#3E6AE1");
+        txt((i === sel % 4 ? "> " : "  ") + item, 10, 39 + i * 20, i === sel % 4 ? "#FFFFFF" : "#171A20", 9, true);
+      });
+    } else if (tab === 2) {
+      txt("4G CROSS-CITY VISIT", 8, 20, "#171A20", 9, true);
+      ["VISIT BEIJING", "VISIT CHENGDU", "REC VOICE CARD", "PLAY VOICE IN"].forEach((item, i) => {
+        if (i === sel % 4) px(6, 36 + i * 20, 148, 16, "#3E6AE1");
+        txt((i === sel % 4 ? "> " : "  ") + item, 10, 39 + i * 20, i === sel % 4 ? "#FFFFFF" : "#171A20", 9, true);
+      });
+    } else if (tab === 3) {
+      const unlocked = (pet && pet.unlocked_cities) || ["SH"];
+      txt(`CITY DEX (${unlocked.length}/10)`, 8, 20, "#171A20", 9, true);
+      const atlas = (appState && appState.city_atlas) || [];
+      atlas.slice(0, 8).forEach((c, idx) => {
+        const col = idx % 2;
+        const row = Math.floor(idx / 2);
+        const ok = unlocked.includes(c.code);
+        px(8 + col * 76, 36 + row * 20, 70, 16, ok ? "#EEF2FC" : "#ECEFF2");
+        txt(`${ok ? "*" : "-"} ${c.code} ${c.ascii.slice(0, 5)}`, 11 + col * 76, 39 + row * 20, ok ? "#3E6AE1" : "#7B8089", 8, true);
+      });
+    } else {
+      txt("BLE STREETPASS", 8, 20, "#171A20", 9, true);
+      txt(`MAC: ${(pet && pet.ble_addr) || "a50a1137c8cc"}`, 8, 36, "#5C5E62", 8, false);
+      txt(`PASS COUNT: ${(pet && pet.streetpass_count) || 0}`, 8, 49, "#3E6AE1", 9, true);
+      const logs = (appState && appState.streetpass_logs) || [];
+      logs.slice(0, 3).forEach((sp, i) => {
+        px(8, 65 + i * 18, 144, 15, "#ECEFF2");
+        txt(`${sp.peer_city} ${sp.rssi}dBm ${String(sp.peer_id).slice(0, 10)}`, 12, 68 + i * 18, "#171A20", 8, false);
+      });
+    }
+  }
+
+  /* ======================== Map Initialization ======================== */
+  function initMap() {
+    if (map || typeof L === "undefined") return;
+    map = L.map("cityMap", { zoomControl: true, attributionControl: false }).setView([30.8, 113.8], 4);
+    applyTileLayer();
+    map.on("click", async (ev) => {
+      const pet = getActivePet();
+      if (!pet) return;
+      const lat = Number(ev.latlng.lat.toFixed(6));
+      const lon = Number(ev.latlng.lng.toFixed(6));
+      try {
+        await sendDeviceCmd({ action: "travel_to", lat, lon, label: "地图漫游点" });
+        showToast(`已漫游至 (${lat.toFixed(3)}, ${lon.toFixed(3)})`);
+      } catch (e) {
+        showToast("该坐标距十城图鉴较远，请点击高亮城市节点");
+      }
+    });
+  }
+
+  function applyTileLayer() {
+    if (!map) return;
+    if (tileLayer) map.removeLayer(tileLayer);
+    const url = useOsmTiles
+      ? "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+      : "https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}";
+    tileLayer = L.tileLayer(url, { maxZoom: 17 }).addTo(map);
+    document.getElementById("btnTileToggle").textContent = useOsmTiles ? "切换高德浅色底图" : "切换 OSM 底图";
+  }
+
+  function renderMapMarkers(pet, atlas) {
+    if (!map || !pet || !atlas) return;
+    cityMarkers.forEach((m) => map.removeLayer(m));
+    cityMarkers = [];
+    const unlocked = new Set(pet.unlocked_cities || []);
+
+    atlas.forEach((c) => {
+      const isUnlocked = unlocked.has(c.code);
+      const isCurrent = pet.current_city === c.code;
+      const m = L.circleMarker([c.lat, c.lon], {
+        radius: isCurrent ? 9 : (isUnlocked ? 7 : 5.5),
+        color: isCurrent ? "#171A20" : (isUnlocked ? "#3E6AE1" : "#8F96A3"),
+        weight: isCurrent ? 2.5 : 1.5,
+        fillColor: isUnlocked ? "#3E6AE1" : "#CFD5DE",
+        fillOpacity: isUnlocked ? 0.85 : 0.7
+      }).addTo(map);
+      m.bindTooltip(`${c.name} · ${c.dex_pet}${isUnlocked ? " (已解锁)" : " (点击抵达解锁)"}`, { direction: "top" });
+      m.on("click", () => travelToCity(c.code, c.name));
+      cityMarkers.push(m);
+    });
+
+    if (petMarker) map.removeLayer(petMarker);
+    petMarker = L.circleMarker([pet.lat, pet.lon], {
+      radius: 12,
+      color: "#3E6AE1",
+      weight: 2,
+      fillColor: "#3E6AE1",
+      fillOpacity: 0.14
+    }).addTo(map);
+  }
+
+  /* ======================== Render All UI Sections ======================== */
+  function renderDeviceSwitcher() {
+    const wrap = document.getElementById("deviceSwitcher");
+    const pets = (appState && appState.pets) || [];
+    const active = getActivePet();
+    wrap.innerHTML = pets.map((p) => {
+      const isSel = active && p.device_id === active.device_id;
+      const tag = p.is_demo ? "互动演练" : "STM32 真机";
+      const dotCls = p.online ? "online" : "";
+      return `<button class="seg-btn ${isSel ? "active" : ""}" data-select-device="${escapeHtml(p.device_id)}">
+        <span class="status-dot ${dotCls}"></span>
+        ${escapeHtml(p.pet_name)} <span style="font-size:11px;color:var(--ink-muted);">${tag}</span>
+      </button>`;
+    }).join("");
+  }
+
+  function renderHero() {
+    const pet = getActivePet();
+    if (!pet) return;
+
+    const sm = STATE_META[pet.state] || { label: pet.state, cls: "" };
+    const pill = document.getElementById("petStatePill");
+    pill.textContent = `${pet.state} · ${sm.label}`;
+    pill.className = `state-pill ${sm.cls}`;
+
+    document.getElementById("lcdMetaLine").textContent =
+      `TAB: ${pet.ui_tab_name || "PET"} · ${pet.device_id} · FW ${pet.fw_version || "1.0.0"}`;
+    document.getElementById("petSpeechText").textContent = pet.last_speech || pet.note || "物理外设就绪";
+
+    // Physical LED Mirror
+    const hotOrRec = ["HOT_SWEAT", "RECORDING_VOICE", "DIZZY"].includes(pet.state);
+    const blueEvt = ["STREETPASS", "VISITING", "PLAYING_VOICE"].includes(pet.state);
+    const sleep = pet.state === "SLEEPING";
+    document.getElementById("ledRed").className = `hw-led ${hotOrRec ? "on-red" : ""}`;
+    document.getElementById("ledBlue").className = `hw-led ${blueEvt ? "on-blue" : ""}`;
+    document.getElementById("ledGreen").className = `hw-led ${(!hotOrRec && !blueEvt && !sleep) ? "on-green" : ""}`;
+
+    // Identity & Vitals
+    document.getElementById("petNameTitle").textContent = `${pet.pet_name} (${pet.pet_ascii_name || "Pet"})`;
+    document.getElementById("petStageLabel").textContent = `Lv.${pet.level} · ${pet.stage_cn}`;
+    document.getElementById("petCityLabel").textContent = `${pet.current_city_name} · ${pet.current_landmark}`;
+    document.getElementById("petStatsBrief").textContent =
+      `图鉴 ${(pet.unlocked_cities || []).length}/10 · 擦肩 ${pet.streetpass_count || 0} 次 · 串门 ${(pet.visits_sent || 0) + (pet.visits_received || 0)} 封`;
+    document.getElementById("petXpLabel").textContent = String(pet.xp || 0);
+
+    const setVital = (idV, idB, v) => {
+      const clamped = Math.max(0, Math.min(100, Number(v || 0)));
+      document.getElementById(idV).textContent = `${clamped}%`;
+      document.getElementById(idB).style.width = `${clamped}%`;
+    };
+    setVital("vHunger", "bHunger", pet.hunger);
+    setVital("vMood", "bMood", pet.mood);
+    setVital("vEnergy", "bEnergy", pet.energy);
+    setVital("vIntimacy", "bIntimacy", pet.intimacy);
+
+    // 4 Sensor Instrument Cards
+    const th = pet.thresholds || {};
+    const hotTh = Number(th.hot_temp_c || 29.5);
+    const darkTh = Number(th.dark_sleep_v || 2.35);
+    document.getElementById("sTemp").textContent = `${Number(pet.temp_c).toFixed(1)}°C`;
+    document.getElementById("sHumi").textContent = `${Number(pet.humi_pct).toFixed(1)}% RH`;
+    document.getElementById("sTempDesc").textContent =
+      pet.temp_c >= hotTh ? "触发高温出汗与 TTS 吐槽" :
+      pet.temp_c <= Number(th.cold_temp_c || 15.0) ? "触发低温裹围巾动画" :
+      pet.humi_pct >= Number(th.humid_pct_hi || 78) ? "触发潮湿撑小伞动画" : "温湿度舒适区间";
+    document.getElementById("sTempTh").textContent = `>${hotTh.toFixed(1)}°C`;
+
+    document.getElementById("sLightV").textContent = `${Number(pet.light_v).toFixed(2)} V`;
+    document.getElementById("sLightLux").textContent = `${pet.light_lux || 0} lux`;
+    document.getElementById("sLightLabel").textContent = `${pet.light_label || "自然光"} · ${pet.is_dark ? "自动盖被睡觉" : "清醒活跃"}`;
+    document.getElementById("sLightTh").textContent = `暗≥${darkTh.toFixed(2)}V`;
+
+    document.getElementById("sSteps").textContent = `${pet.daily_steps || 0} 步`;
+    document.getElementById("sAccG").textContent = `${Number(pet.acc_g || 1.0).toFixed(2)} g`;
+    document.getElementById("sTotalSteps").textContent = `累计遛弯 ${pet.total_steps || 0} 步`;
+
+    document.getElementById("sRsrp").textContent = pet.rsrp != null ? `${pet.rsrp} dBm` : "在线";
+    document.getElementById("sSinr").textContent = pet.sinr != null ? `SINR ${pet.sinr} dB` : (pet.ip_addr || "4G LTE");
+    document.getElementById("sLocMeta").textContent =
+      `${pet.loc_source || "gnss"} (${pet.satellites || 0}星) · ${Number(pet.lat).toFixed(4)}, ${Number(pet.lon).toFixed(4)}`;
+    document.getElementById("sBleMini").textContent = pet.ble_addr ? `BLE ${pet.ble_addr.slice(-8)}` : "BLE 0xFFF0";
+
+    // MQTT Top Badge
+    const mq = (appState && appState.mqtt) || {};
+    document.getElementById("mqttDot").className = `status-dot ${mq.connected ? "online" : "warn"}`;
+    document.getElementById("mqttText").textContent = mq.connected ? "4G MQTT 双通道在线" : "本地演练模式";
+
+    // Scenario Note
+    if (appState && appState.demo) {
+      document.getElementById("scenarioNote").textContent = appState.demo.step_note || "";
+      document.querySelectorAll("#scenarioBar .sc-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.scenario === appState.demo.active_scenario);
+      });
+    }
+
+    // Config Inputs (don't clobber while user is editing)
+    if (!cfgDirty) {
+      document.getElementById("cfgHotTemp").value = hotTh;
+      document.getElementById("cfgColdTemp").value = Number(th.cold_temp_c || 15.0);
+      document.getElementById("cfgHumidHi").value = Number(th.humid_pct_hi || 78);
+      document.getElementById("cfgDarkV").value = darkTh;
+    }
+
+    drawLcdMirror();
+  }
+
+  function renderDexTab() {
+    const pet = getActivePet();
+    const atlas = (appState && appState.city_atlas) || [];
+    if (!pet) return;
+    const unlocked = new Set(pet.unlocked_cities || []);
+    document.getElementById("cntDex").textContent = `${unlocked.size}/${atlas.length}`;
+    document.getElementById("dexProgressPill").textContent = `已解锁 ${unlocked.size} / ${atlas.length}`;
+    document.getElementById("mapCoordTip").textContent = `${Number(pet.lat).toFixed(6)}, ${Number(pet.lon).toFixed(6)}`;
+
+    document.getElementById("dexGrid").innerHTML = atlas.map((c) => {
+      const ok = unlocked.has(c.code);
+      const cur = pet.current_city === c.code;
+      return `<button class="dex-card ${ok ? "unlocked" : ""} ${cur ? "current" : ""}" data-travel-city="${escapeHtml(c.code)}">
+        <div class="dex-top">
+          <span class="dex-city">${escapeHtml(c.name)}</span>
+          <span class="dex-rarity">${ok ? escapeHtml(c.rarity) : "未解锁"}</span>
+        </div>
+        <div class="dex-pet">${ok ? escapeHtml(c.dex_pet) : "待抵达解锁限定精灵"}</div>
+        <div class="dex-meta">${escapeHtml(c.landmark)} · ${escapeHtml(c.snack)}</div>
+      </button>`;
+    }).join("");
+
+    const snacks = pet.snacks || {};
+    const entries = Object.entries(snacks).filter(([, cnt]) => Number(cnt) > 0);
+    document.getElementById("snackBag").innerHTML = entries.length
+      ? entries.map(([name, cnt]) =>
+          `<button class="snack-tag tnum" data-feed-snack="${escapeHtml(name)}">${escapeHtml(name)} ×${Number(cnt)}</button>`
+        ).join("")
+      : `<span style="font-size:12px;color:var(--ink-muted);">暂无城市特产，点击地图解锁新城市或触发 BLE 擦肩即可获得。</span>`;
+
+    renderMapMarkers(pet, atlas);
+  }
+
+  function renderVisitTab() {
+    const friends = (appState && appState.friends) || [];
+    const visits = (appState && appState.visits) || [];
+    document.getElementById("cntVisit").textContent = String(visits.length);
+    document.getElementById("visitCountNote").textContent = `共 ${visits.length} 封 8kHz WAV 明信片`;
+
+    document.getElementById("friendGrid").innerHTML = friends.map((f) => {
+      const sel = f.pet_id === selectedFriendId;
+      return `<div class="friend-card ${sel ? "selected" : ""}" data-select-friend="${escapeHtml(f.pet_id)}">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:13px;">${escapeHtml(f.pet_name)}</strong>
+          <span class="sensor-chip">${escapeHtml(f.city_name)} · Lv.${Number(f.level)}</span>
+        </div>
+        <div style="font-size:11px;color:var(--ink-secondary);margin-top:4px;">${escapeHtml(f.landmark)}</div>
+        <div style="font-size:11px;color:var(--ink-muted);margin-top:2px;">伴手礼：${escapeHtml(f.snack)}</div>
+      </div>`;
+    }).join("");
+
+    document.getElementById("visitList").innerHTML = visits.map((v) => {
+      const isPlaying = playingVisitId === v.visit_id;
+      const bars = (v.waveform && v.waveform.length ? v.waveform : Array(32).fill(24));
+      const barsHtml = bars.map((h) => `<span class="wave-bar" style="height:${Math.max(14, Math.min(100, Number(h)))}%"></span>`).join("");
+      return `<div class="visit-item ${isPlaying ? "playing" : ""}">
+        <div class="visit-head">
+          <span class="visit-route">${escapeHtml(v.from_pet_name)} (${escapeHtml(v.from_city_name)}) → ${escapeHtml(v.to_pet_name)} (${escapeHtml(v.to_city_name)})</span>
+          <span class="mono tnum" style="font-size:11px;color:var(--ink-muted);">${fmtTime(v.created_ts)} · ${Number(v.duration_s).toFixed(1)}s · ${(Number(v.audio_bytes)/1024).toFixed(1)}KB</span>
+        </div>
+        <div class="visit-msg">${escapeHtml(v.message_text)}</div>
+        <div class="wave-row">
+          <button class="btn btn-sm ${isPlaying ? "btn-dark" : "btn-primary"}" data-play-visit="${escapeHtml(v.visit_id)}" data-audio-url="${escapeHtml(safeHttpUrl(v.audio_url))}">
+            ${isPlaying ? "停止" : "试听原声"}
+          </button>
+          <div class="wave-bars">${barsHtml}</div>
+          <button class="btn btn-sm" data-push-visit="${escapeHtml(v.visit_id)}" data-from-name="${escapeHtml(v.from_pet_name)}" data-from-city="${escapeHtml(v.from_city_name)}" data-gift="${escapeHtml(v.gift_snack)}">
+            推播开发板
+          </button>
+        </div>
+        <div style="margin-top:8px;display:flex;justify-content:space-between;font-size:11px;color:var(--ink-muted);">
+          <span>随信伴手礼：${escapeHtml(v.gift_snack)} · 当时 ${Number(v.temp_c).toFixed(1)}°C / ${Number(v.humi_pct).toFixed(0)}%RH</span>
+          <span class="tnum">播放 ${Number(v.play_count || 0)} 次</span>
+        </div>
+      </div>`;
+    }).join("");
+  }
+
+  function renderStreetPassTab() {
+    const pet = getActivePet();
+    const logs = (appState && appState.streetpass_logs) || [];
+    document.getElementById("cntPass").textContent = String(logs.length);
+    document.getElementById("passCountLabel").textContent = `累计 ${logs.length} 次擦肩名片`;
+    if (pet) {
+      document.getElementById("bleModePill").textContent = pet.ble_mode || "ADV_GATT_SERVER";
+      const hex = String(pet.ble_adv_hex || "").toUpperCase();
+      document.getElementById("advByteLen").textContent = `${hex.length / 2} / 31 Bytes`;
+      document.getElementById("advHexRaw").textContent = hex || "等待设备上报 31B BLE 广播帧";
+
+      // Decode AD1 / AD2 / AD3 for visual inspection
+      const mfgIdx = hex.indexOf("FF554B01");
+      const mfgTail = mfgIdx >= 0 ? hex.slice(mfgIdx + 8, mfgIdx + 20) : "";
+      document.getElementById("advSegments").innerHTML = `
+        <div class="adv-seg"><div class="adv-seg-k">AD1 Flags</div><div class="adv-seg-v">${escapeHtml(hex.slice(0, 6) || "020106")}</div></div>
+        <div class="adv-seg"><div class="adv-seg-k">BLE MAC</div><div class="adv-seg-v">${escapeHtml(pet.ble_addr || "a50a1137c8cc")}</div></div>
+        <div class="adv-seg"><div class="adv-seg-k">Magic 554B01</div><div class="adv-seg-v">${escapeHtml(mfgTail || "ID/LV/MOOD/CITY")}</div></div>
+      `;
+    }
+
+    // Radar Blips
+    const blips = logs.slice(0, 6).map((sp, i) => {
+      const ang = (i * 67 + 28) * (Math.PI / 180);
+      const rssi = Math.max(-90, Math.min(-40, Number(sp.rssi || -60)));
+      const dist = 28 + ((Math.abs(rssi) - 40) / 50) * 68;
+      const x = (120 + Math.cos(ang) * dist).toFixed(1);
+      const y = (120 + Math.sin(ang) * dist).toFixed(1);
+      return `<g>
+        <circle cx="${x}" cy="${y}" r="5" fill="#3E6AE1"/>
+        <circle cx="${x}" cy="${y}" r="9" fill="none" stroke="#3E6AE1" stroke-width="1" opacity="0.35"/>
+        <text x="${Number(x) + 8}" y="${Number(y) + 4}" font-size="10" fill="#171A20" font-family="sans-serif">${escapeHtml(sp.peer_name.slice(0, 5))}</text>
+      </g>`;
+    }).join("");
+    document.getElementById("radarBlips").innerHTML = blips;
+
+    document.getElementById("passList").innerHTML = logs.map((sp) => `
+      <div class="pass-card">
+        <div>
+          <div style="font-weight:600;font-size:14px;">${escapeHtml(sp.peer_name)} <span class="sensor-chip">${escapeHtml(sp.peer_city_name)} · Lv.${Number(sp.peer_level)}</span></div>
+          <div style="font-size:12px;color:var(--ink-secondary);margin-top:4px;">互换伴手礼：<strong>${escapeHtml(sp.exchanged_gift)}</strong> · 通道：${escapeHtml(sp.via)}</div>
+          <div class="mono" style="font-size:11px;color:var(--ink-muted);margin-top:3px;">MAC ${escapeHtml(sp.peer_ble_addr || "--")} · ${fmtTime(sp.created_ts)}</div>
+        </div>
+        <div style="text-align:right;">
+          <span class="state-pill blue mono tnum">${Number(sp.rssi)} dBm</span>
+        </div>
+      </div>
+    `).join("");
+  }
+
+  function renderTelemetryTab() {
+    const pet = getActivePet();
+    const pts = (appState && appState.telemetry) || [];
+    const events = (appState && appState.events) || [];
+    document.getElementById("cntEvents").textContent = String(events.length);
+    document.getElementById("chartPointsNote").textContent = `${pts.length} samples · ${pet ? pet.device_id : ""}`;
+
+    // Render SVG Chart
+    const svg = document.getElementById("telemetrySvg");
+    const W = 860, H = 210, padL = 42, padR = 16, padT = 16, padB = 26;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    let out = "";
+    [0, 25, 50, 75, 100].forEach((val) => {
+      const y = (padT + plotH * (1 - val / 100)).toFixed(1);
+      out += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#E3E7EE" stroke-width="1"/>`;
+      out += `<text x="6" y="${Number(y) + 4}" font-size="10" fill="#7B8089" font-family="ui-monospace,monospace">${val}</text>`;
+    });
+
+    if (pts.length >= 2) {
+      const toPath = (getter) => pts.map((p, i) => {
+        const x = padL + (i / (pts.length - 1)) * plotW;
+        const v = Math.max(0, Math.min(100, getter(p)));
+        const y = padT + plotH * (1 - v / 100);
+        return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(" ");
+      out += `<path d="${toPath((p) => Number(p.humi_pct || 0))}" fill="none" stroke="#3E6AE1" stroke-width="2" stroke-linejoin="round"/>`;
+      out += `<path d="${toPath((p) => Number(p.temp_c || 0))}" fill="none" stroke="#B86B43" stroke-width="2" stroke-linejoin="round"/>`;
+      out += `<path d="${toPath((p) => Number(p.light_v || 0) * 20)}" fill="none" stroke="#5A6782" stroke-width="1.8" stroke-dasharray="4 3"/>`;
+    }
+    svg.innerHTML = out;
+
+    // Hardware Health KV
+    if (pet) {
+      const items = [
+        ["设备 ID", pet.device_id],
+        ["可用 RAM", `${(Number(pet.mem_free_bytes || 0) / 1024).toFixed(1)} KB`],
+        ["存储介质", `${pet.media || "UFS"} · ${(Number(pet.media_free_bytes || 0) / 1024).toFixed(0)} KB`],
+        ["BLE 地址", pet.ble_addr || "未启动"],
+        ["MQTT Broker", pet.active_broker || "127.0.0.1:1883"],
+        ["4G 信号", `${pet.rsrp != null ? pet.rsrp + " dBm" : "--"} / CSQ ${pet.csq != null ? pet.csq : "--"}`]
+      ];
+      document.getElementById("hwHealthGrid").innerHTML = items.map(([k, v]) =>
+        `<div class="kv-item"><div class="kv-k">${escapeHtml(k)}</div><div class="kv-v mono">${escapeHtml(v)}</div></div>`
+      ).join("");
+    }
+
+    document.getElementById("eventFeed").innerHTML = events.map((ev) => `
+      <div class="event-row">
+        <div>
+          <span class="sensor-chip" style="margin-right:6px;">${escapeHtml(ev.ev_type)}</span>
+          <span>${escapeHtml(ev.summary)}</span>
+        </div>
+        <span class="event-time">${fmtTime(ev.created_ts)}</span>
+      </div>
+    `).join("");
+  }
+
+  /* ======================== Actions & Commands ======================== */
+  async function sendDeviceCmd(cmd) {
+    const pet = getActivePet();
+    if (!pet) return;
+    const res = await postJson(`api/devices/${encodeURIComponent(pet.device_id)}/cmd`, cmd);
+    await pollState();
+    return res;
+  }
+
+  async function travelToCity(code, name) {
+    try {
+      await sendDeviceCmd({ action: "travel_to", city_code: code, label: name });
+      showToast(`已抵达 ${name}，城市图鉴与特产已更新`);
+    } catch (e) {
+      showToast(`出行失败: ${e.message}`);
+    }
+  }
+
+  async function triggerScenario(sc) {
+    const pet = getActivePet();
+    try {
+      const res = await postJson("api/demo/scenario", { scenario: sc, device_id: pet ? pet.device_id : "" });
+      showToast(res.note || `已触发场景：${sc}`);
+      await pollState();
+    } catch (e) {
+      showToast(`场景触发失败: ${e.message}`);
+    }
+  }
+
+  /* ======================== Browser 8kHz WAV Recorder ======================== */
+  function encodeFloatToWav8k(chunks, srcRate) {
+    let totalLen = 0;
+    chunks.forEach((c) => { totalLen += c.length; });
+    const merged = new Float32Array(totalLen);
+    let offset = 0;
+    chunks.forEach((c) => { merged.set(c, offset); offset += c.length; });
+
+    const dstRate = 8000;
+    const outLen = Math.max(800, Math.round(merged.length * (dstRate / srcRate)));
+    const ratio = (merged.length - 1) / Math.max(1, outLen - 1);
+    const pcm = new Int16Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const pos = i * ratio;
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const s = idx + 1 < merged.length ? merged[idx] * (1 - frac) + merged[idx + 1] * frac : merged[merged.length - 1];
+      pcm[i] = Math.max(-32767, Math.min(32767, Math.round(s * 32767)));
+    }
+    const buf = new ArrayBuffer(44 + pcm.byteLength);
+    const dv = new DataView(buf);
+    const wStr = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+    wStr(0, "RIFF");
+    dv.setUint32(4, 36 + pcm.byteLength, true);
+    wStr(8, "WAVE");
+    wStr(12, "fmt ");
+    dv.setUint32(16, 16, true);
+    dv.setUint16(20, 1, true);
+    dv.setUint16(22, 1, true);
+    dv.setUint32(24, dstRate, true);
+    dv.setUint32(28, dstRate * 2, true);
+    dv.setUint16(32, 2, true);
+    dv.setUint16(34, 16, true);
+    wStr(36, "data");
+    dv.setUint32(40, pcm.byteLength, true);
+    new Uint8Array(buf, 44).set(new Uint8Array(pcm.buffer));
+
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return { b64: btoa(bin), dur: (outLen / dstRate).toFixed(1), bytes: bytes.length };
+  }
+
+  async function toggleBrowserRecord() {
+    const btn = document.getElementById("btnRecBrowser");
+    const lbl = document.getElementById("recBtnLabel");
+    const stEl = document.getElementById("recStatusText");
+    if (!isRecordingBrowser) {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showToast("当前浏览器未开启 HTTPS 麦克风权限，可直接点击寄出城市语音明信片");
+        return;
+      }
+      try {
+        recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        recSampleRate = audioCtx.sampleRate || 48000;
+        const src = audioCtx.createMediaStreamSource(recStream);
+        recNode = audioCtx.createScriptProcessor(4096, 1, 1);
+        recChunks = [];
+        recNode.onaudioprocess = (ev) => {
+          recChunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+        };
+        src.connect(recNode);
+        recNode.connect(audioCtx.destination);
+        isRecordingBrowser = true;
+        btn.classList.add("btn-danger");
+        lbl.textContent = "停止录音并打包 8kHz WAV";
+        stEl.textContent = "正在采集麦克风人声，建议录制 2~6 秒...";
+      } catch (e) {
+        showToast(`无法打开麦克风: ${e.message}`);
+      }
+    } else {
+      isRecordingBrowser = false;
+      btn.classList.remove("btn-danger");
+      lbl.textContent = "重新录制网页人声 (8kHz)";
+      try { recNode.disconnect(); } catch (_) {}
+      try { recStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+      try { await audioCtx.close(); } catch (_) {}
+      const wav = encodeFloatToWav8k(recChunks, recSampleRate);
+      recordedWavB64 = wav.b64;
+      stEl.textContent = `已打包 8kHz/16-bit/Mono WAV（${wav.dur}s / ${(wav.bytes / 1024).toFixed(1)} KB），点击右侧按钮即可寄出。`;
+      showToast("8kHz 语音明信片录制就绪");
+    }
+  }
+
+  /* ======================== Web Bluetooth Direct 0xFFF0 StreetPass ======================== */
+  async function connectWebBluetoothStreetPass() {
+    if (!navigator.bluetooth) {
+      showToast("当前浏览器不支持 Web Bluetooth，请使用 Chrome/Edge 或点击右侧模拟擦肩握手");
+      return;
+    }
+    const pet = getActivePet();
+    try {
+      const dev = await navigator.bluetooth.requestDevice({
+        filters: [{ namePrefix: "UKPET_" }],
+        optionalServices: [0xFFF0]
+      });
+      const server = await dev.gatt.connect();
+      const service = await server.getPrimaryService(0xFFF0);
+      const cardChar = await service.getCharacteristic(0xFFF1);
+      const hsChar = await service.getCharacteristic(0xFFF2);
+
+      const cardVal = await cardChar.readValue();
+      const dec = new TextDecoder("utf-8").decode(cardVal);
+      const myCard = `PASS|web_guest|网页擦肩猫|SH|5|生煎小鱼干`;
+      await hsChar.writeValue(new TextEncoder().encode(myCard));
+      try { dev.gatt.disconnect(); } catch (_) {}
+
+      await postJson("api/streetpass/report", {
+        device_id: pet ? pet.device_id : "geo_pet_01",
+        peer_id: dev.id || "web_ble_peer",
+        peer_name: dev.name || "UKPET_BOARD",
+        peer_city: "SH",
+        peer_level: 4,
+        rssi: -49,
+        exchanged_gift: "生煎小鱼干",
+        via: "web_bluetooth_0xfff0"
+      });
+      showToast(`Web Bluetooth 擦肩成功！收到开发板名片：${dec}`);
+      await pollState();
+    } catch (e) {
+      showToast(`Web Bluetooth 擦肩取消或失败: ${e.message}`);
+    }
+  }
+
+  /* ======================== Tab Switching & Polling ======================== */
+  function switchTab(tab) {
+    if (!["dex", "visit", "pass", "telemetry"].includes(tab)) return;
+    activeTab = tab;
+    document.querySelectorAll("#workspaceTabs .tab-link").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === tab);
+    });
+    document.querySelectorAll(".tab-panel").forEach((p) => {
+      p.classList.toggle("active", p.id === `panel-${tab}`);
+    });
+    if (tab === "dex" && map) {
+      setTimeout(() => map.invalidateSize(), 60);
+    }
+  }
+
+  async function pollState() {
+    try {
+      const q = selectedDeviceId ? `?device_id=${encodeURIComponent(selectedDeviceId)}` : "";
+      const resp = await fetch(`api/state${q}`);
+      if (!resp.ok) return;
+      appState = await resp.json();
+      renderDeviceSwitcher();
+      renderHero();
+      renderDexTab();
+      renderVisitTab();
+      renderStreetPassTab();
+      renderTelemetryTab();
+    } catch (_) {}
+  }
+
+  /* ======================== Event Delegation ======================== */
+  function bindEvents() {
+    document.getElementById("deviceSwitcher").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-select-device]");
+      if (!btn) return;
+      selectedDeviceId = btn.dataset.selectDevice;
+      cfgDirty = false;
+      pollState();
+    });
+
+    document.querySelectorAll("[data-joy]").forEach((btn) => {
+      btn.addEventListener("click", () => sendDeviceCmd({ action: "joystick", dir: btn.dataset.joy }));
+    });
+    document.getElementById("btnFeed").addEventListener("click", async () => {
+      await sendDeviceCmd({ action: "feed" });
+      showToast("已投喂城市特产零食");
+    });
+    document.getElementById("btnPet").addEventListener("click", async () => {
+      await sendDeviceCmd({ action: "pet" });
+      showToast("抚摸互动 +12 心情，+5 亲密度");
+    });
+    document.getElementById("btnWalk").addEventListener("click", async () => {
+      await sendDeviceCmd({ action: "walk_steps", steps: 25 });
+      showToast("LIS2DH12 模拟遛弯 +25 步");
+    });
+    document.getElementById("btnQuickPass").addEventListener("click", () => triggerScenario("ble_streetpass"));
+
+    document.getElementById("scenarioBar").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-scenario]");
+      if (b) triggerScenario(b.dataset.scenario);
+    });
+
+    document.getElementById("workspaceTabs").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-tab]");
+      if (b) switchTab(b.dataset.tab);
+    });
+
+    document.getElementById("btnTileToggle").addEventListener("click", () => {
+      useOsmTiles = !useOsmTiles;
+      applyTileLayer();
+    });
+
+    document.getElementById("dexGrid").addEventListener("click", (e) => {
+      const card = e.target.closest("[data-travel-city]");
+      if (!card) return;
+      const code = card.dataset.travelCity;
+      const c = (appState && appState.city_atlas || []).find((x) => x.code === code);
+      travelToCity(code, c ? c.name : code);
+    });
+
+    document.getElementById("snackBag").addEventListener("click", async (e) => {
+      const tag = e.target.closest("[data-feed-snack]");
+      if (!tag) return;
+      await sendDeviceCmd({ action: "feed", snack: tag.dataset.feedSnack });
+      showToast(`已投喂「${tag.dataset.feedSnack}」`);
+    });
+
+    document.getElementById("friendGrid").addEventListener("click", (e) => {
+      const card = e.target.closest("[data-select-friend]");
+      if (!card) return;
+      selectedFriendId = card.dataset.selectFriend;
+      renderVisitTab();
+    });
+
+    document.getElementById("btnRecBrowser").addEventListener("click", toggleBrowserRecord);
+
+    document.getElementById("btnSendVisit").addEventListener("click", async () => {
+      const pet = getActivePet();
+      const msg = document.getElementById("visitMsgInput").value.trim() || "带着城市伴手礼来跨城串门，给你捎了段语音明信片！";
+      try {
+        const body = {
+          from_pet_id: pet ? pet.device_id : "demo_pet_02",
+          from_pet_name: pet ? pet.pet_name : "云朵团子",
+          from_city: pet ? pet.current_city : "SH",
+          to_pet_id: selectedFriendId,
+          message_text: msg,
+          temp_c: pet ? pet.temp_c : 24.4,
+          humi_pct: pet ? pet.humi_pct : 52.0,
+          push_to_device: false
+        };
+        if (recordedWavB64) body.audio_b64 = recordedWavB64;
+        await postJson("api/visits/voice", body);
+        recordedWavB64 = null;
+        document.getElementById("visitMsgInput").value = "";
+        showToast("4G 跨城语音明信片已成功寄出");
+        await pollState();
+      } catch (e) {
+        showToast(`寄送失败: ${e.message}`);
+      }
+    });
+
+    document.getElementById("btnDeviceMicRec").addEventListener("click", async () => {
+      const pet = getActivePet();
+      if (!pet || pet.is_demo) {
+        showToast("请先在顶部切换至在线 STM32 真机，或直接点击上方网页录音寄信");
+        return;
+      }
+      await sendDeviceCmd({ action: "record_postcard", to_pet_id: selectedFriendId, duration_s: 3.0 });
+      showToast("已通知 STM32 真机启动 MIC1 现场录 3 秒语音明信片");
+    });
+
+    document.getElementById("visitList").addEventListener("click", async (e) => {
+      const playBtn = e.target.closest("[data-play-visit]");
+      if (playBtn) {
+        const vid = playBtn.dataset.playVisit;
+        const url = playBtn.dataset.audioUrl;
+        if (currentAudio) {
+          currentAudio.pause();
+          currentAudio = null;
+        }
+        if (playingVisitId === vid) {
+          playingVisitId = null;
+          renderVisitTab();
+          return;
+        }
+        playingVisitId = vid;
+        renderVisitTab();
+        currentAudio = new Audio(url);
+        currentAudio.onended = () => { playingVisitId = null; renderVisitTab(); };
+        currentAudio.play().catch(() => { playingVisitId = null; renderVisitTab(); });
+        postJson(`api/visits/${encodeURIComponent(vid)}/played`, {}).catch(() => {});
+        return;
+      }
+      const pushBtn = e.target.closest("[data-push-visit]");
+      if (pushBtn) {
+        await sendDeviceCmd({
+          action: "play_visit_voice",
+          visit_id: pushBtn.dataset.pushVisit,
+          from_pet_name: pushBtn.dataset.fromName,
+          from_city_name: pushBtn.dataset.fromCity,
+          gift_snack: pushBtn.dataset.gift
+        });
+        showToast("已下发 4G 原声推播指令，开发板将分片拉取并由喇叭播报");
+      }
+    });
+
+    document.getElementById("btnWebBluetooth").addEventListener("click", connectWebBluetoothStreetPass);
+    document.getElementById("btnSimPass").addEventListener("click", () => triggerScenario("ble_streetpass"));
+
+    ["cfgHotTemp", "cfgColdTemp", "cfgHumidHi", "cfgDarkV"].forEach((id) => {
+      document.getElementById(id).addEventListener("input", () => { cfgDirty = true; });
+    });
+
+    document.getElementById("btnSaveConfig").addEventListener("click", async () => {
+      await sendDeviceCmd({
+        action: "update_config",
+        config: {
+          hot_temp_c: Number(document.getElementById("cfgHotTemp").value),
+          cold_temp_c: Number(document.getElementById("cfgColdTemp").value),
+          humid_pct_hi: Number(document.getElementById("cfgHumidHi").value),
+          dark_sleep_v: Number(document.getElementById("cfgDarkV").value)
+        }
+      });
+      cfgDirty = false;
+      showToast("传感器阈值已下发并同步至掌机");
+    });
+
+    document.getElementById("btnSendTts").addEventListener("click", async () => {
+      const txt = document.getElementById("ttsCustomInput").value.trim();
+      if (!txt) return;
+      await sendDeviceCmd({ action: "tts", text: txt });
+      document.getElementById("ttsCustomInput").value = "";
+      showToast("中文 TTS 语音指令已下发");
+    });
+  }
+
+  /* ======================== Bootstrap ======================== */
+  const params = new URLSearchParams(window.location.search);
+  const initTab = params.get("tab");
+  const initDev = params.get("device");
+  if (initDev) selectedDeviceId = initDev;
+
+  initMap();
+  bindEvents();
+  if (initTab) switchTab(initTab);
+  if (params.get("focus") === "tabs") {
+    const navEl = document.getElementById("workspaceTabs");
+    if (navEl) setTimeout(() => navEl.scrollIntoView({ behavior: "instant", block: "start" }), 300);
+  }
+
+  pollState();
+  setInterval(pollState, 3500);
+  setInterval(() => {
+    animTick = (animTick + 1) % 3600;
+    drawLcdMirror();
+    const sweep = document.getElementById("radarSweepGroup");
+    if (sweep) sweep.setAttribute("transform", `rotate(${(animTick * 4) % 360} 120 120)`);
+  }, 160);
+})();
+</script>
+</body>
+</html>
