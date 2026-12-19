@@ -1179,12 +1179,12 @@ html, body {
             <span class="sensor-chip">EC200U · 4G/BLE</span>
           </div>
           <div class="sensor-readout">
-            <span class="sensor-big" id="sRsrp">-85 dBm</span>
-            <span class="sensor-sub" id="sSinr">SINR 15.8 dB</span>
+            <span class="sensor-big" id="sRsrp">--</span>
+            <span class="sensor-sub" id="sSinr">--</span>
           </div>
           <div class="sensor-foot">
-            <span id="sLocMeta">GNSS 11星 · 31.2046, 121.5876</span>
-            <span class="mono" id="sBleMini">BLE 0xFFF0</span>
+            <span id="sLocMeta">等待定位数据</span>
+            <span class="mono" id="sBleMini">等待 BLE 状态</span>
           </div>
         </div>
       </div>
@@ -1244,6 +1244,7 @@ html, body {
             <div class="card-title">中国十城限定图鉴出行地图</div>
           </div>
           <div style="display:flex;gap:8px;align-items:center;">
+            <button class="btn btn-sm" id="btnEndTravel" hidden>结束模拟漫游</button>
             <button class="btn btn-sm" id="btnTileToggle">切换 OSM 底图</button>
           </div>
         </div>
@@ -1432,7 +1433,7 @@ html, body {
         </div>
         <div style="display:flex;gap:10px;align-items:center;margin-bottom:16px;">
           <button class="btn btn-dark" id="btnSaveConfig">下发阈值至掌机</button>
-          <span style="font-size:12px;color:var(--ink-muted);">经 4G MQTT 实时生效并写入 /flash</span>
+          <span style="font-size:12px;color:var(--ink-muted);">掌机确认写入 UFS 或 SD 后生效</span>
         </div>
 
         <div style="padding-top:14px;border-top:1px solid var(--border-hairline);">
@@ -1731,16 +1732,14 @@ html, body {
       const unlocked = (pet && pet.unlocked_cities) || ["SH"];
       txt(`CITY DEX (${unlocked.length}/10)`, 8, 20, "#171A20", 9, true);
       const atlas = (appState && appState.city_atlas) || [];
-      atlas.slice(0, 8).forEach((c, idx) => {
-        const col = idx % 2;
-        const row = Math.floor(idx / 2);
+      atlas.slice(sel, sel + 4).forEach((c, idx) => {
         const ok = unlocked.includes(c.code);
-        px(8 + col * 76, 36 + row * 20, 70, 16, ok ? "#EEF2FC" : "#ECEFF2");
-        txt(`${ok ? "*" : "-"} ${c.code} ${c.ascii.slice(0, 5)}`, 11 + col * 76, 39 + row * 20, ok ? "#3E6AE1" : "#7B8089", 8, true);
+        px(8, 36 + idx * 20, 144, 16, idx === 0 ? "#3E6AE1" : "#ECEFF2");
+        txt(`${ok ? "[*]" : "[ ]"} ${c.code} ${c.ascii.slice(0, 9)}`, 11, 39 + idx * 20, idx === 0 ? "#FFFFFF" : "#171A20", 8, true);
       });
     } else {
       txt("BLE STREETPASS", 8, 20, "#171A20", 9, true);
-      txt(`MAC: ${(pet && pet.ble_addr) || "a50a1137c8cc"}`, 8, 36, "#5C5E62", 8, false);
+      txt(`MAC: ${(pet && pet.ble_addr) || "--"}`, 8, 36, "#5C5E62", 8, false);
       txt(`PASS COUNT: ${(pet && pet.streetpass_count) || 0}`, 8, 49, "#3E6AE1", 9, true);
       const logs = (appState && appState.streetpass_logs) || [];
       logs.slice(0, 3).forEach((sp, i) => {
@@ -1761,7 +1760,7 @@ html, body {
       const lat = Number(ev.latlng.lat.toFixed(6));
       const lon = Number(ev.latlng.lng.toFixed(6));
       try {
-        await sendDeviceCmd({ action: "travel_to", lat, lon, label: "地图漫游点" });
+        await sendDeviceCmd({ action: "travel_to", lat, lon, coord_system: useOsmTiles ? "wgs84" : "gcj02", label: "地图漫游点" });
         showToast(`已漫游至 (${lat.toFixed(3)}, ${lon.toFixed(3)})`);
       } catch (e) {
         showToast("该坐标距十城图鉴较远，请点击高亮城市节点");
@@ -1779,6 +1778,11 @@ html, body {
     document.getElementById("btnTileToggle").textContent = useOsmTiles ? "切换高德浅色底图" : "切换 OSM 底图";
   }
 
+  function mapPoint(point, osm) {
+    return !osm && point.gcj_lat != null && point.gcj_lon != null
+      ? [point.gcj_lat, point.gcj_lon] : [point.lat, point.lon];
+  }
+
   function renderMapMarkers(pet, atlas) {
     if (!map || !pet || !atlas) return;
     cityMarkers.forEach((m) => map.removeLayer(m));
@@ -1788,7 +1792,8 @@ html, body {
     atlas.forEach((c) => {
       const isUnlocked = unlocked.has(c.code);
       const isCurrent = pet.current_city === c.code;
-      const m = L.circleMarker([c.lat, c.lon], {
+      const m = L.circleMarker(mapPoint(c, useOsmTiles), {
+        bubblingMouseEvents: false,
         radius: isCurrent ? 9 : (isUnlocked ? 7 : 5.5),
         color: isCurrent ? "#171A20" : (isUnlocked ? "#3E6AE1" : "#8F96A3"),
         weight: isCurrent ? 2.5 : 1.5,
@@ -1801,7 +1806,8 @@ html, body {
     });
 
     if (petMarker) map.removeLayer(petMarker);
-    petMarker = L.circleMarker([pet.lat, pet.lon], {
+    petMarker = L.circleMarker(mapPoint(pet, useOsmTiles), {
+      bubblingMouseEvents: false,
       radius: 12,
       color: "#3E6AE1",
       weight: 2,
@@ -1826,6 +1832,28 @@ html, body {
     }).join("");
   }
 
+  function linkStatus(pet, mq) {
+    if (pet.is_demo) return { online: false, text: "互动演练" };
+    if (!pet.online) return { online: false, text: "掌机遥测已过期" };
+    if (!mq.connected) return { online: false, text: "服务端 MQTT 未连接" };
+    if (!pet.net_online || !pet.mqtt_online) return { online: false, text: "掌机链路未就绪" };
+    return { online: true, text: pet.mqtt_tls ? "4G MQTTS 在线" : "4G MQTT 在线" };
+  }
+
+  function locationLabel(pet) {
+    if (pet.is_demo && pet.loc_source !== "virtual_travel") return "演示位置";
+    const sources = {
+      gnss_live: "卫星定位", lbs_cell: "基站定位", virtual_travel: "模拟漫游",
+      gnss_cached: "卫星缓存", lbs_cached: "基站缓存", home_fallback: "默认位置"
+    };
+    const label = sources[pet.loc_source] || "来源未知";
+    if (pet.online === false && ["gnss_live", "lbs_cell"].includes(pet.loc_source)) return "上次定位";
+    if (pet.loc_source === "gnss_live") return label + " · " + (pet.satellites || 0) + " 星";
+    if (pet.loc_source?.endsWith("_cached") && pet.location_age_s != null)
+      return label + " · " + pet.location_age_s + " 秒前";
+    return label;
+  }
+
   function renderHero() {
     const pet = getActivePet();
     if (!pet) return;
@@ -1836,7 +1864,7 @@ html, body {
     pill.className = `state-pill ${sm.cls}`;
 
     document.getElementById("lcdMetaLine").textContent =
-      `TAB: ${pet.ui_tab_name || "PET"} · ${pet.device_id} · FW ${pet.fw_version || "1.0.0"}`;
+      `TAB: ${pet.ui_tab_name || "PET"} · ${pet.device_id} · FW ${pet.fw_version || "--"}`;
     document.getElementById("petSpeechText").textContent = pet.last_speech || pet.note || "物理外设就绪";
 
     // Physical LED Mirror
@@ -1883,19 +1911,20 @@ html, body {
     document.getElementById("sLightTh").textContent = `暗≥${darkTh.toFixed(2)}V`;
 
     document.getElementById("sSteps").textContent = `${pet.daily_steps || 0} 步`;
-    document.getElementById("sAccG").textContent = `${Number(pet.acc_g || 1.0).toFixed(2)} g`;
+    document.getElementById("sAccG").textContent = `${Number(pet.acc_g ?? 0).toFixed(2)} g`;
     document.getElementById("sTotalSteps").textContent = `累计遛弯 ${pet.total_steps || 0} 步`;
 
-    document.getElementById("sRsrp").textContent = pet.rsrp != null ? `${pet.rsrp} dBm` : "在线";
+    document.getElementById("sRsrp").textContent = pet.rsrp != null ? `${pet.rsrp} dBm` : "--";
     document.getElementById("sSinr").textContent = pet.sinr != null ? `SINR ${pet.sinr} dB` : (pet.ip_addr || "4G LTE");
     document.getElementById("sLocMeta").textContent =
-      `${pet.loc_source || "gnss"} (${pet.satellites || 0}星) · ${Number(pet.lat).toFixed(4)}, ${Number(pet.lon).toFixed(4)}`;
-    document.getElementById("sBleMini").textContent = pet.ble_addr ? `BLE ${pet.ble_addr.slice(-8)}` : "BLE 0xFFF0";
+      `${locationLabel(pet)} · ${Number(pet.lat).toFixed(4)}, ${Number(pet.lon).toFixed(4)}`;
+    document.getElementById("sBleMini").textContent = pet.ble_addr ? `BLE ${pet.ble_addr.slice(-8)}` : (pet.ble_ready ? "BLE 已启用" : "BLE 未就绪");
 
     // MQTT Top Badge
     const mq = (appState && appState.mqtt) || {};
-    document.getElementById("mqttDot").className = `status-dot ${mq.connected ? "online" : "warn"}`;
-    document.getElementById("mqttText").textContent = mq.connected ? "4G MQTT 双通道在线" : "本地演练模式";
+    const link = linkStatus(pet, mq);
+    document.getElementById("mqttDot").className = "status-dot " + (link.online ? "online" : "warn");
+    document.getElementById("mqttText").textContent = link.text;
 
     // Scenario Note
     if (appState && appState.demo) {
@@ -1923,7 +1952,9 @@ html, body {
     const unlocked = new Set(pet.unlocked_cities || []);
     document.getElementById("cntDex").textContent = `${unlocked.size}/${atlas.length}`;
     document.getElementById("dexProgressPill").textContent = `已解锁 ${unlocked.size} / ${atlas.length}`;
-    document.getElementById("mapCoordTip").textContent = `${Number(pet.lat).toFixed(6)}, ${Number(pet.lon).toFixed(6)}`;
+    document.getElementById("btnEndTravel").hidden = pet.loc_source !== "virtual_travel";
+    const [lat, lon] = mapPoint(pet, useOsmTiles);
+    document.getElementById("mapCoordTip").textContent = `${useOsmTiles ? "WGS-84" : "GCJ-02"} · ${Number(lat).toFixed(6)}, ${Number(lon).toFixed(6)}`;
 
     document.getElementById("dexGrid").innerHTML = atlas.map((c) => {
       const ok = unlocked.has(c.code);
@@ -1996,11 +2027,11 @@ html, body {
 
   function renderStreetPassTab() {
     const pet = getActivePet();
-    const logs = (appState && appState.streetpass_logs) || [];
+    const logs = ((appState && appState.streetpass_logs) || []).filter((p) => pet && p.device_id === pet.device_id);
     document.getElementById("cntPass").textContent = String(logs.length);
-    document.getElementById("passCountLabel").textContent = `累计 ${logs.length} 次擦肩名片`;
+    document.getElementById("passCountLabel").textContent = `累计 ${pet?.streetpass_count ?? 0} 次 · 展示最近 ${logs.length} 条`;
     if (pet) {
-      document.getElementById("bleModePill").textContent = pet.ble_mode || "ADV_GATT_SERVER";
+      document.getElementById("bleModePill").textContent = pet.ble_mode || "未上报";
       const hex = String(pet.ble_adv_hex || "").toUpperCase();
       document.getElementById("advByteLen").textContent = `${hex.length / 2} / 31 Bytes`;
       document.getElementById("advHexRaw").textContent = hex || "等待设备上报 31B BLE 广播帧";
@@ -2009,8 +2040,8 @@ html, body {
       const mfgIdx = hex.indexOf("FF554B01");
       const mfgTail = mfgIdx >= 0 ? hex.slice(mfgIdx + 8, mfgIdx + 20) : "";
       document.getElementById("advSegments").innerHTML = `
-        <div class="adv-seg"><div class="adv-seg-k">AD1 Flags</div><div class="adv-seg-v">${escapeHtml(hex.slice(0, 6) || "020106")}</div></div>
-        <div class="adv-seg"><div class="adv-seg-k">BLE MAC</div><div class="adv-seg-v">${escapeHtml(pet.ble_addr || "a50a1137c8cc")}</div></div>
+        <div class="adv-seg"><div class="adv-seg-k">AD1 Flags</div><div class="adv-seg-v">${escapeHtml(hex.slice(0, 6) || "--")}</div></div>
+        <div class="adv-seg"><div class="adv-seg-k">BLE MAC</div><div class="adv-seg-v">${escapeHtml(pet.ble_addr || "未上报")}</div></div>
         <div class="adv-seg"><div class="adv-seg-k">Magic 554B01</div><div class="adv-seg-v">${escapeHtml(mfgTail || "ID/LV/MOOD/CITY")}</div></div>
       `;
     }
@@ -2078,12 +2109,17 @@ html, body {
 
     // Hardware Health KV
     if (pet) {
+      const capability = (v) => v == null ? "未上报" : (v ? "已启用" : "未启用");
       const items = [
         ["设备 ID", pet.device_id],
+        ["屏幕 / 摇杆", capability(pet.lcd_available) + " / " + capability(pet.has_joystick)],
+        ["蓝牙扫描", capability(pet.ble_scanner_available)],
+        ["GNSS / LBS", capability(pet.gnss_started) + " / " + capability(pet.has_lbs)],
+        ["环境模拟", capability(pet.env_simulated)],
         ["可用 RAM", `${(Number(pet.mem_free_bytes || 0) / 1024).toFixed(1)} KB`],
         ["存储介质", `${pet.media || "UFS"} · ${(Number(pet.media_free_bytes || 0) / 1024).toFixed(0)} KB`],
         ["BLE 地址", pet.ble_addr || "未启动"],
-        ["MQTT Broker", pet.active_broker || "127.0.0.1:1883"],
+        ["MQTT Broker", pet.active_broker || "未连接"],
         ["4G 信号", `${pet.rsrp != null ? pet.rsrp + " dBm" : "--"} / CSQ ${pet.csq != null ? pet.csq : "--"}`]
       ];
       document.getElementById("hwHealthGrid").innerHTML = items.map(([k, v]) =>
@@ -2105,16 +2141,27 @@ html, body {
   /* ======================== Actions & Commands ======================== */
   async function sendDeviceCmd(cmd) {
     const pet = getActivePet();
-    if (!pet) return;
+    if (!pet) throw new Error("未选择掌机");
+    if (!pet.is_demo && !linkStatus(pet, appState.mqtt || {}).online)
+      throw new Error("掌机链路未就绪，指令未发出");
     const res = await postJson(`api/devices/${encodeURIComponent(pet.device_id)}/cmd`, cmd);
     await pollState();
     return res;
   }
 
+  async function submitDeviceCmd(cmd) {
+    try {
+      return await sendDeviceCmd(cmd);
+    } catch (err) {
+      showToast(err.message);
+      return null;
+    }
+  }
+
   async function travelToCity(code, name) {
     try {
       await sendDeviceCmd({ action: "travel_to", city_code: code, label: name });
-      showToast(`已抵达 ${name}，城市图鉴与特产已更新`);
+      showToast(`已请求模拟抵达 ${name}，请查看掌机回传结果`);
     } catch (e) {
       showToast(`出行失败: ${e.message}`);
     }
@@ -2123,6 +2170,8 @@ html, body {
   async function triggerScenario(sc) {
     const pet = getActivePet();
     try {
+      if (pet && !pet.is_demo && !linkStatus(pet, appState.mqtt || {}).online)
+        throw new Error("掌机链路未就绪，指令未发出");
       const res = await postJson("api/demo/scenario", { scenario: sc, device_id: pet ? pet.device_id : "" });
       showToast(res.note || `已触发场景：${sc}`);
       await pollState();
@@ -2174,57 +2223,132 @@ html, body {
     return { b64: btoa(bin), dur: (outLen / dstRate).toFixed(1), bytes: bytes.length };
   }
 
+  function toggleVisitAudio(vid, url) {
+    if (currentAudio) {
+      currentAudio.pause();
+      currentAudio = null;
+    }
+    if (playingVisitId === vid) {
+      playingVisitId = null;
+      renderVisitTab();
+      return;
+    }
+    const player = new Audio(url);
+    currentAudio = player;
+    playingVisitId = vid;
+    renderVisitTab();
+    const finish = (completed) => {
+      if (player !== currentAudio) return;
+      currentAudio = null;
+      playingVisitId = null;
+      renderVisitTab();
+      if (completed) postJson("api/visits/" + encodeURIComponent(vid) + "/played", {}).catch(() => {});
+      else showToast("音频未能播放");
+    };
+    player.onended = () => finish(true);
+    player.onerror = () => finish(false);
+    player.play().catch(() => finish(false));
+  }
+
+  let captureTimer = null;
+  let captureGeneration = 0;
+
+  function closeBrowserCapture() {
+    captureGeneration++;
+    clearTimeout(captureTimer);
+    isRecordingBrowser = false;
+    if (recNode) {
+      recNode.onaudioprocess = null;
+      try { recNode.disconnect(); } catch (_) {}
+    }
+    if (recStream) recStream.getTracks().forEach(track => track.stop());
+    if (audioCtx) audioCtx.close().catch(() => {});
+    recNode = recStream = audioCtx = null;
+    const btn = document.getElementById("btnRecBrowser");
+    btn.classList.remove("btn-danger");
+    btn.disabled = false;
+    document.getElementById("recBtnLabel").textContent = "网页麦克风录音 (8kHz)";
+    document.getElementById("btnSendVisit").disabled = false;
+  }
+
   async function toggleBrowserRecord() {
     const btn = document.getElementById("btnRecBrowser");
-    const lbl = document.getElementById("recBtnLabel");
-    const stEl = document.getElementById("recStatusText");
-    if (!isRecordingBrowser) {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        showToast("当前浏览器未开启 HTTPS 麦克风权限，可直接点击寄出城市语音明信片");
+    const status = document.getElementById("recStatusText");
+    if (isRecordingBrowser) {
+      closeBrowserCapture();
+      if (!recChunks.length) {
+        status.textContent = "未采集到音频，请重新录制";
         return;
       }
-      try {
-        recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        recSampleRate = audioCtx.sampleRate || 48000;
-        const src = audioCtx.createMediaStreamSource(recStream);
-        recNode = audioCtx.createScriptProcessor(4096, 1, 1);
-        recChunks = [];
-        recNode.onaudioprocess = (ev) => {
-          recChunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
-        };
-        src.connect(recNode);
-        recNode.connect(audioCtx.destination);
-        isRecordingBrowser = true;
-        btn.classList.add("btn-danger");
-        lbl.textContent = "停止录音并打包 8kHz WAV";
-        stEl.textContent = "正在采集麦克风人声，建议录制 2~6 秒...";
-      } catch (e) {
-        showToast(`无法打开麦克风: ${e.message}`);
-      }
-    } else {
-      isRecordingBrowser = false;
-      btn.classList.remove("btn-danger");
-      lbl.textContent = "重新录制网页人声 (8kHz)";
-      try { recNode.disconnect(); } catch (_) {}
-      try { recStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
-      try { await audioCtx.close(); } catch (_) {}
       const wav = encodeFloatToWav8k(recChunks, recSampleRate);
+      recChunks = [];
       recordedWavB64 = wav.b64;
-      stEl.textContent = `已打包 8kHz/16-bit/Mono WAV（${wav.dur}s / ${(wav.bytes / 1024).toFixed(1)} KB），点击右侧按钮即可寄出。`;
+      status.textContent = `已打包 8kHz/16-bit/Mono WAV（${wav.dur}s / ${(wav.bytes / 1024).toFixed(1)} KB），点击右侧按钮即可寄出。`;
       showToast("8kHz 语音明信片录制就绪");
+      return;
+    }
+    if (btn.disabled) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      showToast("网页麦克风不可用，请检查 HTTPS 和浏览器权限");
+      return;
+    }
+    const generation = ++captureGeneration;
+    btn.disabled = true;
+    document.getElementById("btnSendVisit").disabled = true;
+    recordedWavB64 = null;
+    recChunks = [];
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (generation !== captureGeneration) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      recStream = stream;
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      recSampleRate = audioCtx.sampleRate || 48000;
+      const src = audioCtx.createMediaStreamSource(recStream);
+      recNode = audioCtx.createScriptProcessor(4096, 1, 1);
+      recNode.onaudioprocess = (ev) => {
+        if (isRecordingBrowser && captureGeneration === generation)
+          recChunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+      };
+      src.connect(recNode);
+      recNode.connect(audioCtx.destination);
+      isRecordingBrowser = true;
+      btn.disabled = false;
+      btn.classList.add("btn-danger");
+      document.getElementById("recBtnLabel").textContent = "停止录音并打包 8kHz WAV";
+      status.textContent = "正在录音，最长 15 秒。停止后需手动寄出。";
+      captureTimer = setTimeout(() => {
+        if (isRecordingBrowser && generation === captureGeneration) toggleBrowserRecord();
+      }, 15000);
+    } catch (e) {
+      if (generation !== captureGeneration) return;
+      closeBrowserCapture();
+      status.textContent = "录音未开始";
+      showToast("无法打开麦克风 · " + e.message);
     }
   }
 
   /* ======================== Web Bluetooth Direct 0xFFF0 StreetPass ======================== */
+  function parsePassCard(value) {
+    const raw = new TextDecoder("utf-8", { fatal: true }).decode(value).replace(/\0+$/, "");
+    const fields = raw.split("|");
+    const [tag, id, name, city, level, gift] = fields;
+    if (fields.length !== 6 || tag !== "PASS" || !id || !name || !gift || /[\0\r\n]/.test(raw)
+        || !/^[A-Z]{2}$/.test(city) || !/^[1-9]\d?$/.test(level))
+      throw new Error("无法识别掌机名片");
+    return { id, name, city, level: Number(level), gift };
+  }
+
   async function connectWebBluetoothStreetPass() {
     if (!navigator.bluetooth) {
       showToast("当前浏览器不支持 Web Bluetooth，请使用 Chrome/Edge 或点击右侧模拟擦肩握手");
       return;
     }
-    const pet = getActivePet();
+    let dev;
     try {
-      const dev = await navigator.bluetooth.requestDevice({
+      dev = await navigator.bluetooth.requestDevice({
         filters: [{ namePrefix: "UKPET_" }],
         optionalServices: [0xFFF0]
       });
@@ -2232,28 +2356,17 @@ html, body {
       const service = await server.getPrimaryService(0xFFF0);
       const cardChar = await service.getCharacteristic(0xFFF1);
       const hsChar = await service.getCharacteristic(0xFFF2);
-
-      const cardVal = await cardChar.readValue();
-      const dec = new TextDecoder("utf-8").decode(cardVal);
-      const myCard = `PASS|web_guest|网页擦肩猫|SH|5|生煎小鱼干`;
+      const card = parsePassCard(await cardChar.readValue());
+      const myCard = "PASS|web_guest|网页擦肩猫|SH|5|生煎小鱼干";
+      // Only the board publishes ble_streetpass after its cooldown check.
       await hsChar.writeValue(new TextEncoder().encode(myCard));
-      try { dev.gatt.disconnect(); } catch (_) {}
-
-      await postJson("api/streetpass/report", {
-        device_id: pet ? pet.device_id : "geo_pet_01",
-        peer_id: dev.id || "web_ble_peer",
-        peer_name: dev.name || "UKPET_BOARD",
-        peer_city: "SH",
-        peer_level: 4,
-        rssi: -49,
-        exchanged_gift: "生煎小鱼干",
-        via: "web_bluetooth_0xfff0"
-      });
-      showToast(`Web Bluetooth 擦肩成功！收到开发板名片：${dec}`);
-      await pollState();
+      showToast("收到名片 · " + card.name + " · " + card.city + " Lv." + card.level + " · " + card.gift);
     } catch (e) {
-      showToast(`Web Bluetooth 擦肩取消或失败: ${e.message}`);
+      showToast("Web Bluetooth 未完成 · " + e.message);
+    } finally {
+      if (dev?.gatt?.connected) dev.gatt.disconnect();
     }
+    await pollState();
   }
 
   /* ======================== Tab Switching & Polling ======================== */
@@ -2275,7 +2388,7 @@ html, body {
     try {
       const q = selectedDeviceId ? `?device_id=${encodeURIComponent(selectedDeviceId)}` : "";
       const resp = await fetch(`api/state${q}`);
-      if (!resp.ok) return;
+      if (!resp.ok) throw new Error("state unavailable");
       appState = await resp.json();
       renderDeviceSwitcher();
       renderHero();
@@ -2283,7 +2396,10 @@ html, body {
       renderVisitTab();
       renderStreetPassTab();
       renderTelemetryTab();
-    } catch (_) {}
+    } catch (_) {
+      document.getElementById("mqttDot").className = "status-dot warn";
+      document.getElementById("mqttText").textContent = "看板数据更新失败";
+    }
   }
 
   /* ======================== Event Delegation ======================== */
@@ -2297,18 +2413,18 @@ html, body {
     });
 
     document.querySelectorAll("[data-joy]").forEach((btn) => {
-      btn.addEventListener("click", () => sendDeviceCmd({ action: "joystick", dir: btn.dataset.joy }));
+      btn.addEventListener("click", () => submitDeviceCmd({ action: "joystick", dir: btn.dataset.joy }));
     });
     document.getElementById("btnFeed").addEventListener("click", async () => {
-      await sendDeviceCmd({ action: "feed" });
-      showToast("已投喂城市特产零食");
+      if (!await submitDeviceCmd({ action: "feed" })) return;
+      showToast("已发送投喂指令");
     });
     document.getElementById("btnPet").addEventListener("click", async () => {
-      await sendDeviceCmd({ action: "pet" });
-      showToast("抚摸互动 +12 心情，+5 亲密度");
+      if (!await submitDeviceCmd({ action: "pet" })) return;
+      showToast("已发送抚摸指令");
     });
     document.getElementById("btnWalk").addEventListener("click", async () => {
-      await sendDeviceCmd({ action: "walk_steps", steps: 25 });
+      if (!await submitDeviceCmd({ action: "walk_steps", steps: 25 })) return;
       showToast("LIS2DH12 模拟遛弯 +25 步");
     });
     document.getElementById("btnQuickPass").addEventListener("click", () => triggerScenario("ble_streetpass"));
@@ -2323,9 +2439,19 @@ html, body {
       if (b) switchTab(b.dataset.tab);
     });
 
+    document.getElementById("btnEndTravel").addEventListener("click", async () => {
+      try {
+        await sendDeviceCmd({ action: "clear_travel" });
+        showToast("已请求恢复设备定位");
+      } catch (e) {
+        showToast(e.message);
+      }
+    });
+
     document.getElementById("btnTileToggle").addEventListener("click", () => {
       useOsmTiles = !useOsmTiles;
       applyTileLayer();
+      renderDexTab();
     });
 
     document.getElementById("dexGrid").addEventListener("click", (e) => {
@@ -2339,7 +2465,7 @@ html, body {
     document.getElementById("snackBag").addEventListener("click", async (e) => {
       const tag = e.target.closest("[data-feed-snack]");
       if (!tag) return;
-      await sendDeviceCmd({ action: "feed", snack: tag.dataset.feedSnack });
+      if (!await submitDeviceCmd({ action: "feed", snack: tag.dataset.feedSnack })) return;
       showToast(`已投喂「${tag.dataset.feedSnack}」`);
     });
 
@@ -2379,45 +2505,29 @@ html, body {
 
     document.getElementById("btnDeviceMicRec").addEventListener("click", async () => {
       const pet = getActivePet();
-      if (!pet || pet.is_demo) {
+      if (!pet || pet.is_demo || !linkStatus(pet, appState.mqtt || {}).online) {
         showToast("请先在顶部切换至在线 STM32 真机，或直接点击上方网页录音寄信");
         return;
       }
-      await sendDeviceCmd({ action: "record_postcard", to_pet_id: selectedFriendId, duration_s: 3.0 });
+      if (!await submitDeviceCmd({ action: "record_postcard", to_pet_id: selectedFriendId, duration_s: 3.0 })) return;
       showToast("已通知 STM32 真机启动 MIC1 现场录 3 秒语音明信片");
     });
 
     document.getElementById("visitList").addEventListener("click", async (e) => {
       const playBtn = e.target.closest("[data-play-visit]");
       if (playBtn) {
-        const vid = playBtn.dataset.playVisit;
-        const url = playBtn.dataset.audioUrl;
-        if (currentAudio) {
-          currentAudio.pause();
-          currentAudio = null;
-        }
-        if (playingVisitId === vid) {
-          playingVisitId = null;
-          renderVisitTab();
-          return;
-        }
-        playingVisitId = vid;
-        renderVisitTab();
-        currentAudio = new Audio(url);
-        currentAudio.onended = () => { playingVisitId = null; renderVisitTab(); };
-        currentAudio.play().catch(() => { playingVisitId = null; renderVisitTab(); });
-        postJson(`api/visits/${encodeURIComponent(vid)}/played`, {}).catch(() => {});
+        toggleVisitAudio(playBtn.dataset.playVisit, playBtn.dataset.audioUrl);
         return;
       }
       const pushBtn = e.target.closest("[data-push-visit]");
       if (pushBtn) {
-        await sendDeviceCmd({
+        if (!await submitDeviceCmd({
           action: "play_visit_voice",
           visit_id: pushBtn.dataset.pushVisit,
           from_pet_name: pushBtn.dataset.fromName,
           from_city_name: pushBtn.dataset.fromCity,
           gift_snack: pushBtn.dataset.gift
-        });
+        })) return;
         showToast("已下发 4G 原声推播指令，开发板将分片拉取并由喇叭播报");
       }
     });
@@ -2430,7 +2540,7 @@ html, body {
     });
 
     document.getElementById("btnSaveConfig").addEventListener("click", async () => {
-      await sendDeviceCmd({
+      if (!await submitDeviceCmd({
         action: "update_config",
         config: {
           hot_temp_c: Number(document.getElementById("cfgHotTemp").value),
@@ -2438,15 +2548,15 @@ html, body {
           humid_pct_hi: Number(document.getElementById("cfgHumidHi").value),
           dark_sleep_v: Number(document.getElementById("cfgDarkV").value)
         }
-      });
+      })) return;
       cfgDirty = false;
-      showToast("传感器阈值已下发并同步至掌机");
+      showToast("已提交阈值，请以掌机回传值为准");
     });
 
     document.getElementById("btnSendTts").addEventListener("click", async () => {
       const txt = document.getElementById("ttsCustomInput").value.trim();
       if (!txt) return;
-      await sendDeviceCmd({ action: "tts", text: txt });
+      if (!await submitDeviceCmd({ action: "tts", text: txt })) return;
       document.getElementById("ttsCustomInput").value = "";
       showToast("中文 TTS 语音指令已下发");
     });
@@ -2460,6 +2570,11 @@ html, body {
 
   initMap();
   bindEvents();
+  window.addEventListener("pagehide", () => {
+    closeBrowserCapture();
+    recChunks = [];
+    recordedWavB64 = null;
+  });
   if (initTab) switchTab(initTab);
   if (params.get("focus") === "tabs") {
     const navEl = document.getElementById("workspaceTabs");

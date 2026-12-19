@@ -34,10 +34,13 @@ class GeoPetAudio:
         self.playing_wav = False
         self.playing_tts = False
         self.record_start_ms = 0
+        self.stop_pending_ms = None
         self.play_start_ms = 0
         self.play_est_ms = 0
         self._tts_done = True
         self._play_done = True
+        self.play_completed = False
+        self.tts_completed = False
         self._speaker_volume = int(speaker_volume)
         self._tts_speed = int(tts_speed)
         self._tts_volume = int(tts_volume)
@@ -48,9 +51,13 @@ class GeoPetAudio:
         try:
             a = self._audio_cls
             if evt in (getattr(a, "PLAY_END", 0), getattr(a, "PLAY_STOP", 1)):
+                if self.playing_wav:
+                    self.play_completed = evt == getattr(a, "PLAY_END", 0)
                 self.playing_wav = False
                 self._play_done = True
             elif evt in (getattr(a, "TTS_END", 2), getattr(a, "TTS_STOP", 3)):
+                if self.playing_tts:
+                    self.tts_completed = evt == getattr(a, "TTS_END", 2)
                 self.playing_tts = False
                 self._tts_done = True
         except Exception:
@@ -111,13 +118,14 @@ class GeoPetAudio:
         self._tts_done = True
 
     def start_record(self, wav_path):
-        self.stop_all_playback()
-        if self.recording:
-            self.stop_record()
+        if self.recording or self.playing_tts or self.playing_wav:
+            return False, "audio_busy"
         if not self.available or self._audio is None:
             return False, "audio_unavailable"
         try:
-            self._audio.record_start(wav_path)
+            if self._audio.record_start(wav_path) is False:
+                return False, "record_rejected"
+            self.stop_pending_ms = None
             self.recording = True
             self.record_start_ms = gp_clock.ticks_ms()
             return True, "recording"
@@ -126,17 +134,27 @@ class GeoPetAudio:
             return False, str(e)
 
     def stop_record(self):
-        elapsed_s = 0.0
-        if self.recording:
-            elapsed_s = round(max(0.0, gp_clock.ticks_diff(gp_clock.ticks_ms(), self.record_start_ms) / 1000.0), 2)
-        if self.available and self._audio is not None and self.recording:
+        if not self.recording:
+            return None
+        elapsed_s = round(max(0.0, gp_clock.ticks_diff(gp_clock.ticks_ms(), self.record_start_ms) / 1000.0), 2)
+        # Once a stop is uncertain, all retries are for shutting down MIC1
+        # only. Never upload the result, even if a later stop succeeds.
+        clean = self.stop_pending_ms is None
+        try:
+            stopped = self._audio.record_stop() is not False
+        except Exception:
+            stopped = False
+        if stopped:
+            gp_clock.sleep_ms(220)
+        idle = stopped
+        if hasattr(self._audio, "record_state") and hasattr(self._audio, "RECORD_IDLE"):
             try:
-                self._audio.record_stop()
-            except Exception as e:
-                print("[AUDIO] record_stop warn:", e)
-        self.recording = False
-        gp_clock.sleep_ms(220)
-        return elapsed_s
+                idle = self._audio.record_state() == self._audio.RECORD_IDLE
+            except Exception:
+                idle = False
+        self.recording = not idle
+        self.stop_pending_ms = None if idle else gp_clock.ticks_ms()
+        return elapsed_s if clean and stopped and idle else None
 
     def record_elapsed_s(self):
         if not self.recording:
@@ -146,15 +164,16 @@ class GeoPetAudio:
     def speak_tts_blocking(self, text, per_chunk_timeout_ms=10000):
         """等待硬件 TTS_END 回调并保留 260ms DSP 冷却间隔，避免后续 play_local 报 -3 (BUSY)。"""
         self.last_tts_text = str(text or "")
-        if not self.available or self._audio is None or self.recording:
+        if not self.available or self._audio is None or self.recording or self.playing_wav or self.playing_tts:
             return False
-        self.stop_all_playback()
         chunks = split_tts_chunks(text, max_chars=34)
         for seg in chunks:
+            self.tts_completed = False
             self._tts_done = False
             self.playing_tts = True
             try:
-                self._audio.tts_play(seg)
+                if self._audio.tts_play(seg) is False:
+                    raise OSError("tts_rejected")
             except Exception as e:
                 print("[AUDIO] tts_play warn:", e)
                 self.playing_tts = False
@@ -173,12 +192,15 @@ class GeoPetAudio:
             self.playing_tts = False
             self._tts_done = True
             gp_clock.sleep_ms(260)
-        return True
+            if not self.tts_completed:
+                return False
+        return bool(chunks)
 
     def start_play_wav(self, wav_path, est_duration_s=6.0):
         if not self.available or self._audio is None or self.recording:
-            return False, "audio_busy_or_unavailable"
+            return (False, "audio_busy_or_unavailable")
         self.stop_all_playback()
+        self.play_completed = False
         last_err = ""
         for _ in range(8):
             try:
@@ -186,14 +208,15 @@ class GeoPetAudio:
                 self.playing_wav = True
                 self.play_start_ms = gp_clock.ticks_ms()
                 self.play_est_ms = int(max(2500, (float(est_duration_s or 5.0) + 2.0) * 1000))
-                self._audio.play_local(wav_path, False)
-                return True, "playing"
+                if self._audio.play_local(wav_path, False) is False:
+                    raise OSError("play_rejected")
+                return (True, "playing")
             except Exception as e:
                 last_err = str(e)
                 self.playing_wav = False
                 self._play_done = True
                 gp_clock.sleep_ms(400)
-        return False, last_err
+        return (False, last_err)
 
     def poll_playback_finished(self):
         if not self.playing_wav:

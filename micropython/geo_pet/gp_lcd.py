@@ -10,8 +10,10 @@ class GeoPetLCD:
         self.enabled = bool(enabled)
         self.lcd = lcd_obj
         self.available = lcd_obj is not None
-        self._last_draw_ms = 0
+        self._last_draw_ms = None
         self._frame = 0
+        self._layout = None
+        self._direct = False
         if self.enabled and self.lcd is None:
             self._init_lcd()
 
@@ -22,6 +24,12 @@ class GeoPetLCD:
             spi = machine.SPI(1, baudrate=10000000, polarity=0, phase=0)
             self.lcd = LCD(spi, dc_pin=gp_config.PIN_LCD_DC, cs_pin=gp_config.PIN_LCD_CS)
             self.lcd.set_rotation(1)
+            # This ST7735 driver normally opens a new window for every row.
+            self._direct = (
+                self.lcd.WIDTH == 160 and self.lcd.HEIGHT == 128
+                and getattr(self.lcd, "RAMWR", None) == 0x2C
+                and all(hasattr(self.lcd, k) for k in ("set_address_window", "write_command", "spi", "cs", "dc"))
+            )
             self.available = True
             self.draw_boot_banner()
         except Exception as e:
@@ -33,6 +41,30 @@ class GeoPetLCD:
             return self.lcd.COLOR565(r, g, b)
         return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
 
+    def _fill(self, x, y, w, h, color):
+        lcd = self.lcd
+        if self._direct:
+            try:
+                # Inclusive coordinates. The driver handles panel offsets/rotation.
+                count = w * h
+                block = min(count, 512)
+                buf = bytes((color >> 8, color & 255)) * block
+                lcd.set_address_window(x, y, x + w - 1, y + h - 1)
+                lcd.write_command(lcd.RAMWR)
+                lcd.dc.value(1)
+                lcd.cs.value(0)
+                while count >= block:
+                    lcd.spi.write(buf)
+                    count -= block
+                if count:
+                    lcd.spi.write(memoryview(buf)[:count * 2])
+                return
+            except Exception:
+                self._direct = False
+            finally:
+                lcd.cs.value(1)
+        lcd.fill_rectangle(x, y, w, h, color)
+
     def draw_boot_banner(self):
         if not self.available:
             return
@@ -41,8 +73,11 @@ class GeoPetLCD:
             ink = self._c(23, 26, 32)
             blue = self._c(62, 106, 225)
             muted = self._c(92, 94, 98)
-            self.lcd.fill_screen(bg)
-            self.lcd.draw_rectangle(4, 4, 152, 120, blue)
+            self._fill(0, 0, 160, 128, bg)
+            self._fill(4, 4, 152, 1, blue)
+            self._fill(4, 123, 152, 1, blue)
+            self._fill(4, 5, 1, 118, blue)
+            self._fill(155, 5, 1, 118, blue)
             self.lcd.show_string(14, 22, "GEO-TAMAGOTCHI", ink, bg, 16)
             self.lcd.show_string(14, 48, "4G Real-World Pet", blue, bg, 12)
             self.lcd.show_string(14, 70, "AHT20 + GL55 + IMU", muted, bg, 12)
@@ -53,7 +88,7 @@ class GeoPetLCD:
 
     def _draw_top(self, tab_idx, net_ok, ble_ok, city_code):
         bar = self._c(23, 26, 32)
-        self.lcd.fill_rectangle(0, 0, 160, 16, bar)
+        self._fill(0, 0, 160, 16, bar)
         lbl = "%s %s" % (gp_config.TAB_NAMES[tab_idx % 5], str(city_code or "SH"))
         self.lcd.show_string(4, 2, lbl[:11], self.lcd.WHITE, bar, 12)
         rf = "%s%s" % ("4G" if net_ok else "--", " B" if ble_ok else " .")
@@ -63,7 +98,7 @@ class GeoPetLCD:
         out = self._c(210, 220, 236) if is_night else self._c(28, 32, 42)
         body = self._c(255, 224, 214) if state == gp_config.STATE_HOT_SWEAT else self._c(255, 255, 255)
         ear = self._c(232, 162, 168)
-        f = self.lcd.fill_rectangle
+        f = self._fill
         # 耳朵与头部
         f(cx - 16, cy - 22, 8, 9, out)
         f(cx - 14, cy - 20, 4, 6, ear)
@@ -89,17 +124,20 @@ class GeoPetLCD:
             f(cx + 9, cy + 1, 4, 2, ear)
             f(cx - 2, cy + 1, 4, 2, out)
 
-    def _draw_pet_stage(self, state, pet, env, net_ok, ble_ok, speech_ascii):
-        is_night = state == gp_config.STATE_SLEEPING or bool(env.get("is_dark"))
+    def _draw_pet_stage(self, state, pet, env, net_ok, ble_ok, speech_ascii, full):
+        is_night = state == gp_config.STATE_SLEEPING
         bg = self._c(28, 34, 48) if is_night else self._c(244, 245, 247)
         fg = self.lcd.WHITE if is_night else self._c(23, 26, 32)
         sub = self._c(165, 175, 195) if is_night else self._c(92, 94, 98)
         flr = self._c(40, 48, 66) if is_night else self._c(228, 232, 238)
 
-        self.lcd.fill_screen(bg)
-        self._draw_top(gp_config.TAB_PET, net_ok, ble_ok, pet.get("current_city", "SH"))
-        self.lcd.fill_rectangle(0, 88, 160, 40, flr)
-        self.lcd.draw_line(0, 88, 160, 88, self._c(195, 202, 212))
+        if full:
+            self._draw_top(gp_config.TAB_PET, net_ok, ble_ok, pet.get("current_city", "SH"))
+            self._fill(0, 16, 160, 72, bg)
+            self._fill(0, 88, 160, 1, self._c(195, 202, 212))
+            self._fill(0, 89, 160, 39, flr)
+        else:
+            self._fill(12, 20, 64, 66, bg)
 
         bob = 0 if is_night else ((self._frame % 2) * 2)
         cx = 42 + ((self._frame % 3) * 2 if state == gp_config.STATE_WALKING else 0)
@@ -107,20 +145,26 @@ class GeoPetLCD:
         self._draw_cat(cx, cy, state, is_night)
 
         if state == gp_config.STATE_HOT_SWEAT:
-            self.lcd.fill_rectangle(cx + 20, 34 + (self._frame % 3) * 4, 4, 6, self._c(62, 106, 225))
-            self.lcd.show_string(78, 22, "HOT!", self._c(184, 107, 67), bg, 12)
+            self._fill(cx + 20, 34 + (self._frame % 3) * 4, 4, 6, self._c(62, 106, 225))
         elif state == gp_config.STATE_COLD_SHIVER:
-            self.lcd.fill_rectangle(cx - 12, cy + 8, 24, 5, self._c(181, 73, 73))
-            self.lcd.show_string(78, 22, "COLD", self._c(62, 106, 225), bg, 12)
+            self._fill(cx - 12, cy + 8, 24, 5, self._c(181, 73, 73))
         elif state == gp_config.STATE_HUMID_UMBRELLA:
-            self.lcd.fill_rectangle(cx - 20, cy - 30, 40, 5, self._c(76, 117, 154))
-            self.lcd.show_string(78, 22, "RAIN", self._c(76, 117, 154), bg, 12)
+            self._fill(cx - 20, cy - 30, 40, 5, self._c(76, 117, 154))
         elif is_night:
-            self.lcd.show_string(cx + 22, 28, "Zzz" if (self._frame % 2 == 0) else " zZ", self._c(176, 198, 240), bg, 12)
+            self.lcd.show_string(cx + 14, 22, "Zzz" if (self._frame % 2 == 0) else " zZ", self._c(176, 198, 240), bg, 12)
         elif state == gp_config.STATE_DIZZY:
             self.lcd.show_string(cx - 14, cy - 32, "* @ *", self._c(181, 73, 73), bg, 12)
         elif state == gp_config.STATE_STREETPASS:
             self.lcd.draw_circle(cx, cy, 24 + (self._frame % 2) * 3, self._c(62, 106, 225))
+        if not full:
+            return
+        if state == gp_config.STATE_HOT_SWEAT:
+            self.lcd.show_string(78, 22, "HOT!", self._c(184, 107, 67), bg, 12)
+        elif state == gp_config.STATE_COLD_SHIVER:
+            self.lcd.show_string(78, 22, "COLD", self._c(62, 106, 225), bg, 12)
+        elif state == gp_config.STATE_HUMID_UMBRELLA:
+            self.lcd.show_string(78, 22, "RAIN", self._c(76, 117, 154), bg, 12)
+        elif state == gp_config.STATE_STREETPASS:
             self.lcd.show_string(78, 22, "PASS!", self._c(62, 106, 225), bg, 12)
         elif state == gp_config.STATE_WALKING:
             self.lcd.show_string(78, 22, "WALK", self._c(74, 124, 111), bg, 12)
@@ -138,21 +182,23 @@ class GeoPetLCD:
         for i, (lbl, val, col) in enumerate(bars):
             bx = 4 + i * 52
             self.lcd.show_string(bx, 92, lbl, fg, flr, 12)
-            self.lcd.draw_rectangle(bx + 10, 94, 38, 8, sub)
-            self.lcd.fill_rectangle(bx + 11, 95, max(1, min(36, int((val * 36) / 100))), 6, col)
+            self._fill(bx + 10, 94, 38, 8, sub)
+            self._fill(bx + 11, 95, 36, 6, flr)
+            if val > 0:
+                self._fill(bx + 11, 95, max(1, min(36, int((val * 36) / 100))), 6, col)
         self.lcd.show_string(4, 111, str(speech_ascii or state)[:24], sub, flr, 12)
 
     def _draw_menu(self, tab_idx, title, items, sel_idx, net_ok, ble_ok, city_code, footer=""):
         bg = self._c(244, 245, 247)
         ink = self._c(23, 26, 32)
         hi = self._c(62, 106, 225)
-        self.lcd.fill_screen(bg)
+        self._fill(0, 16, 160, 112, bg)
         self._draw_top(tab_idx, net_ok, ble_ok, city_code)
         self.lcd.show_string(6, 20, title[:22], ink, bg, 12)
         y = 36
         for idx, line in enumerate(items[:4]):
             if idx == sel_idx:
-                self.lcd.fill_rectangle(4, y - 1, 152, 16, hi)
+                self._fill(4, y - 1, 152, 16, hi)
                 self.lcd.show_string(8, y + 1, (">" + str(line))[:22], self.lcd.WHITE, hi, 12)
             else:
                 self.lcd.show_string(8, y + 1, (" " + str(line))[:22], ink, bg, 12)
@@ -164,24 +210,33 @@ class GeoPetLCD:
         if not self.available:
             return False
         now_ms = gp_clock.ticks_ms()
-        if (not force) and gp_clock.ticks_diff(now_ms, self._last_draw_ms) < 280:
+        if not force and self._last_draw_ms is not None and gp_clock.ticks_diff(now_ms, self._last_draw_ms) < 280:
             return False
         self._last_draw_ms = now_ms
         self._frame += 1
         tab = int(ui_ctx.get("tab", gp_config.TAB_PET))
         sel = int(ui_ctx.get("sel", 0))
         city = pet.get("current_city", "SH")
+        layout = (tab, sel, city, net_ok, ble_ok, state, pet.get("streetpass_count"),
+                  pet.get("visits_sent"), pet.get("visits_received"), len(pet.get("unlocked_cities", ())))
+        if tab == gp_config.TAB_PET:
+            layout += (env.get("temp_c"), env.get("humi_pct"), pet.get("daily_steps"), pet.get("level"),
+                       pet.get("hunger"), pet.get("mood"), pet.get("energy"), ui_ctx.get("status_ascii"))
+        full = force or layout != self._layout
         try:
             if state == gp_config.STATE_RECORDING_VOICE:
                 bg = self._c(248, 236, 236)
                 red = self._c(181, 73, 73)
-                self.lcd.fill_screen(bg)
-                self.lcd.fill_rectangle(0, 0, 160, 22, red)
-                self.lcd.show_string(12, 5, "REC 4G POSTCARD", self.lcd.WHITE, red, 12)
-                self.lcd.show_string(36, 44, "%.1f s" % float(ui_ctx.get("rec_s", 0.0)), red, bg, 16)
-                self.lcd.show_string(12, 82, "Release SW to send", self._c(23, 26, 32), bg, 12)
+                if full:
+                    self._fill(0, 22, 160, 106, bg)
+                    self._fill(0, 0, 160, 22, red)
+                    self.lcd.show_string(12, 5, "REC 4G POSTCARD", self.lcd.WHITE, red, 12)
+                    self.lcd.show_string(12, 82, "Release SW to send", self._c(23, 26, 32), bg, 12)
+                self.lcd.show_string(36, 44, "%4.1f s" % float(ui_ctx.get("rec_s", 0.0)), red, bg, 16)
             elif tab == gp_config.TAB_PET:
-                self._draw_pet_stage(state, pet, env, net_ok, ble_ok, ui_ctx.get("status_ascii", state))
+                self._draw_pet_stage(state, pet, env, net_ok, ble_ok, ui_ctx.get("status_ascii", state), full)
+            elif not full:
+                return False
             elif tab == gp_config.TAB_CARE:
                 self._draw_menu(tab, "CARE MENU", ("Feed Snack", "Pet & Play", "TTS Banter", "Sync Cloud"), sel % 4, net_ok, ble_ok, city, "L/R Tab | OK")
             elif tab == gp_config.TAB_VISIT:
@@ -197,9 +252,11 @@ class GeoPetLCD:
                     lines.append("%s %s %d" % (str(p.get("peer_name", "PET"))[:8], str(p.get("peer_city", "SH")), int(p.get("rssi", -60))))
                 while len(lines) < 4:
                     lines.append("Wait nearby pet...")
-                self._draw_menu(tab, "BLE PASS (%d)" % int(pet.get("streetpass_count", 0)), lines, 0, net_ok, ble_ok, city, "0xFFF0 Ready")
+                self._draw_menu(tab, "BLE PASS (%d)" % int(pet.get("streetpass_count", 0)), lines, sel % 4, net_ok, ble_ok, city, "0xFFF0 Ready" if ble_ok else "BLE offline")
             self.lcd.flush()
+            self._layout = layout
             return True
         except Exception as e:
+            self._layout = None
             print("[LCD] warn:", e)
             return False

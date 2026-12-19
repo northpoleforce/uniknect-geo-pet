@@ -30,6 +30,8 @@ import geo_pet_server
 import gp_app
 import gp_ble_pass
 import gp_comms
+import gp_clock
+import gp_mqtt_audio
 import gp_config
 import gp_geo
 import gp_sensors
@@ -66,7 +68,7 @@ def _http_req(port, method, path, body=None, headers=None):
 
 def test_micropython_zero_fstrings_and_no_d8():
     files = sorted(glob.glob(os.path.join(MP_DIR, "*.py")))
-    assert len(files) == 12
+    assert len(files) == 13
     for fp in files:
         src = open(fp, encoding="utf-8").read()
         tree = ast.parse(src, filename=fp)
@@ -352,7 +354,10 @@ def test_mqtt_loopback_bridge(tmp_path):
     ready.wait(2.0)
 
     store = geo_pet_engine.GeoPetStore(str(tmp_path / "mq.db"))
-    bridge = geo_pet_server.GeoPetMQTTBridge(store, broker="127.0.0.1", port=bport, enable_mqtt=True)
+    bridge = geo_pet_server.GeoPetMQTTBridge(
+        store, broker="127.0.0.1", port=bport, enable_mqtt=True,
+        audio_devices=["geo_pet_01", "local_receiver"],
+    )
     bridge.start()
 
     try:
@@ -388,6 +393,51 @@ def test_mqtt_loopback_bridge(tmp_path):
                 break
             time.sleep(0.05)
         assert received_cmds and received_cmds[0]["action"] == "feed"
+
+        # Only the private TCP listener above is involved. Transfer silence
+        # using the real board request IDs, topic parser, and client codec.
+        store.upsert_pet_state("local_receiver", {"mqtt_online": True, "net_online": True})
+        link = gp_comms.GeoPetNetworkLink({"device_id": "geo_pet_01", "mqtt_audio": True})
+        received = []
+        finish = []
+        class DeviceTransport:
+            def publish(self, topic, data):
+                assert topic.decode() == link._topic("audio")
+                if json.loads(data)["action"] == "upload_finish":
+                    finish.append((topic, data))
+                dev.publish(topic, data)
+
+            def check_msg(self):
+                first, body = dev._read_packet(dev._sock)
+                if first >> 4 == 3:
+                    topic, data, _, _ = mqtt_lite.decode_publish_body(first, body)
+                    if topic.endswith("/audio_reply"):
+                        received.append(topic)
+                    link._on_msg(topic, data)
+
+        link._mqtt = DeviceTransport()
+        link.mqtt_online = True
+        link._last_ping_ms = gp_clock.ticks_ms()
+        dev.subscribe(link._topic("audio_reply"))
+        st = gp_storage.GeoPetStorage(flash_dir=str(tmp_path / "f"), media_dir=str(tmp_path / "m"))
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setparams((1, 2, 8000, 0, "NONE", ""))
+            wf.writeframes(bytes(48000))
+        wav = buf.getvalue()
+        st._media.write_bytes("silent.wav", wav)
+        client = gp_mqtt_audio.GeoPetMqttAudioClient(link)
+        ok, receipt = client.upload_voice_postcard(st, {"to_pet_id": "local_receiver"}, "silent.wav")
+        assert ok and receipt["notified"] and receipt["uploaded_bytes"] == 48044
+        assert len(finish) == 1 and len(received) == 26
+        retry = link.request_audio(json.loads(finish[0][1]))
+        assert retry["visit_id"] == receipt["visit_id"] and len(store.list_visits()) == 1
+        assert [cmd["action"] for cmd in received_cmds] == ["feed", "play_visit_voice"]
+        link.cfg["device_id"] = "local_receiver"
+        dev.subscribe(link._topic("audio_reply"))
+        assert client.download_visit_wav(st, receipt["visit_id"], "download.wav")[0]
+        assert st._media.read_bytes("download.wav") == wav
+        assert received.count(link._topic("audio_reply")) == 24
         dev.stop()
     finally:
         bridge.stop()

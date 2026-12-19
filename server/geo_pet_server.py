@@ -23,9 +23,42 @@ import gp_config
 import gp_geo
 from geo_pet_engine import FRIEND_BY_ID, FRIEND_DIRECTORY, GeoPetStore, sanitize_filename_token
 from mqtt_lite import MQTTLiteClient
+from mqtt_audio import MqttAudioTransfer
 
 WEB_HTML_PATH = os.path.abspath(os.path.join(ROOT_DIR, "web", "geo_pet.html"))
 VENDOR_DIR = os.path.abspath(os.path.join(ROOT_DIR, "web", "vendor"))
+
+
+def _atlas_for_map():
+    rows = []
+    for city in gp_geo.CITY_ATLAS:
+        lat, lon = gp_geo.wgs84_to_gcj02(city["lat"], city["lon"])
+        rows.append(dict(city, gcj_lat=lat, gcj_lon=lon))
+    return rows
+
+
+MAP_ATLAS = _atlas_for_map()
+
+
+def _normalise_travel(cmd):
+    """Convert taps on the GCJ-02 basemap before they reach either pet."""
+    system = cmd.pop("coord_system", "wgs84")
+    if system not in ("wgs84", "gcj02"):
+        raise ValueError("unknown coordinate system")
+    if "lat" not in cmd and "lon" not in cmd and gp_geo.get_city_by_code(cmd.get("city_code")):
+        return
+    lat, lon = float(cmd["lat"]), float(cmd["lon"])
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (abs(lat) < 0.001 and abs(lon) < 0.001):
+        raise ValueError("invalid coordinates")
+    wlat, wlon = lat, lon
+    if system == "gcj02":
+        for _ in range(5):
+            glat, glon = gp_geo.wgs84_to_gcj02(wlat, wlon)
+            wlat += lat - glat
+            wlon += lon - glon
+            if abs(lat - glat) + abs(lon - glon) < 0.000002:
+                break
+    cmd["lat"], cmd["lon"] = round(wlat, 6), round(wlon, 6)
 
 
 class PayloadTooLargeError(Exception):
@@ -43,6 +76,7 @@ class GeoPetMQTTBridge:
         topic_prefix="uniknect/geo_pet",
         enable_mqtt=True,
         extra_brokers=None,
+        audio_devices=None,
     ):
         self.store = store
         self.broker = broker
@@ -50,6 +84,10 @@ class GeoPetMQTTBridge:
         self.topic_prefix = topic_prefix.rstrip("/")
         self._clients = []
         self._broker_states = {}
+        if audio_devices is None:
+            audio_devices = os.environ.get("GEO_PET_MQTT_AUDIO_DEVICES", "").split(",")
+        self.audio = MqttAudioTransfer(store, (d.strip() for d in audio_devices), self._notify_recipient)
+        self._audio_client = None
         self.mqtt_status = {"connected": False, "detail": "disabled" if not enable_mqtt else "initializing", "brokers": {}}
 
         if enable_mqtt:
@@ -76,7 +114,13 @@ class GeoPetMQTTBridge:
                     port=p,
                     keepalive=45,
                 )
-                cli.on_message = self._on_mqtt_message
+                # Only the trusted primary broker may source audio. An optional
+                # demo broker must never receive audio replies or open transfers.
+                if idx == 0 and self.audio.devices:
+                    self._audio_client = cli
+                    cli.on_message = self._on_primary_message
+                else:
+                    cli.on_message = self._on_mqtt_message
                 cli.on_status = self._make_status_cb(label)
                 self._clients.append((label, cli))
 
@@ -103,11 +147,43 @@ class GeoPetMQTTBridge:
             f"{self.topic_prefix}/+/heartbeat",
         ]
         for _, cli in self._clients:
-            cli.start_background(topics)
+            audio_topics = []
+            if cli is self._audio_client:
+                audio_topics = [f"{self.topic_prefix}/{d}/audio" for d in sorted(self.audio.devices)]
+            cli.start_background(topics + audio_topics)
 
     def stop(self):
         for _, cli in self._clients:
             cli.stop()
+
+    def _notify_recipient(self, visit):
+        target = visit["to_pet_id"]
+        pet = self.store.get_pet(target)
+        if not pet or pet["is_demo"] or not pet["online"] or not pet["mqtt_online"]:
+            return False
+        if not self._audio_client or not self._audio_client.connected:
+            return False
+        command = {
+            "action": "play_visit_voice",
+            "visit_id": visit["visit_id"],
+            "from_pet_name": visit["from_pet_name"],
+            "from_city_name": visit["from_city_name"],
+            "gift_snack": visit["gift_snack"],
+        }
+        return bool(self.publish_command(target, command))
+
+    def _on_primary_message(self, topic, payload):
+        if not topic.endswith("/audio"):
+            return self._on_mqtt_message(topic, payload)
+        device = topic.split("/")[-2]
+        if topic != f"{self.topic_prefix}/{device}/audio":
+            return
+        reply = self.audio.handle(device, payload)
+        if reply is not None:
+            self._audio_client.publish(
+                f"{self.topic_prefix}/{device}/audio_reply",
+                json.dumps(reply, separators=(",", ":")).encode("utf-8"),
+            )
 
     def _on_mqtt_message(self, topic, payload):
         parts = topic.split("/")
@@ -122,11 +198,15 @@ class GeoPetMQTTBridge:
         except Exception:
             return
 
-        if kind in ("state", "heartbeat"):
+        if kind == "heartbeat":
+            self.store.touch_pet(device_id)
+        elif kind == "state":
             self.store.upsert_pet_state(device_id, data, is_demo=False, record_history=True)
         elif kind == "event":
             ev_type = str(data.get("type") or "event")
             detail = data.get("detail") or {}
+            if not isinstance(detail, dict):
+                return
             summary = f"[{device_id}] {ev_type}"
             if ev_type == "city_unlocked" and detail.get("city_code"):
                 self.store.record_city_unlock(
@@ -140,6 +220,12 @@ class GeoPetMQTTBridge:
             elif ev_type == "ble_streetpass":
                 self.store.record_streetpass(device_id, detail)
                 summary = f"[{device_id}] BLE 街头擦肩遇见 {detail.get('peer_name', '萌宠')}（{detail.get('rssi', -58)} dBm）"
+            elif ev_type == "visit_play_done":
+                visit = self.store.get_visit(detail.get("visit_id"))
+                completed = detail.get("completed") is True
+                if completed and visit and device_id in (visit["to_pet_id"], visit["from_pet_id"]):
+                    self.store.increment_visit_play(visit["visit_id"])
+                summary = f"[{device_id}] " + ("已收到播放完成回调" if completed else "播放停止或超时")
             elif ev_type == "env_hot_sweat":
                 summary = f"[{device_id}] AHT20 高温 {detail.get('temp_c')}°C，出汗并 TTS 吐槽"
             elif ev_type == "pet_sleep":
@@ -178,6 +264,8 @@ class GeoPetMQTTBridge:
         body = json.dumps(cmd_dict, ensure_ascii=False).encode("utf-8")
         delivered = []
         for label, cli in self._clients:
+            if device_id in self.audio.devices and cli is not self._audio_client:
+                continue
             if cli.connected:
                 try:
                     cli.publish(topic, body)
@@ -210,10 +298,11 @@ class GeoPetDemoDirector:
         self.step_note = "就绪（点击任意物理场景或操作右侧摇杆，实时驱动电子宠物）"
         self._seq = 1
 
-    def _base_demo_state(self):
-        existing = self.store.get_pet(self.DEMO_ID)
-        if existing:
-            return existing
+    def _base_demo_state(self, reset=False):
+        if not reset:
+            existing = self.store.get_pet(self.DEMO_ID)
+            if existing:
+                return existing
         return {
             "device_id": self.DEMO_ID,
             "pet_name": "云朵团子",
@@ -224,7 +313,7 @@ class GeoPetDemoDirector:
             "ui_sel": 0,
             "status_ascii": "HAPPY 24.4C",
             "last_speech": "你好呀，我是物理世界联动电子宠物，试试切换环境或带我逛城市吧。",
-            "note": "位于上海张江科学城，六大物理外设在线联动中",
+            "note": "上海演示位置，传感器与联网数据均为模拟值",
             "hunger": 82,
             "mood": 86,
             "energy": 84,
@@ -248,8 +337,9 @@ class GeoPetDemoDirector:
             "acc_g": 1.002,
             "lat": 31.204620,
             "lon": 121.587610,
-            "loc_source": "gnss_live",
-            "satellites": 11,
+            "loc_source": "home_fallback",
+            "satellites": 0,
+            "env_simulated": True,
             "ble_ready": True,
             "ble_addr": "a5:0a:11:37:c8:02",
             "ble_mode": "ADV_GATT_SERVER",
@@ -271,59 +361,7 @@ class GeoPetDemoDirector:
     def seed_demo_pet(self, force_reset=False):
         if not force_reset and self.store.get_pet(self.DEMO_ID) is not None:
             return
-        base = {
-            "device_id": self.DEMO_ID,
-            "pet_name": "云朵团子",
-            "pet_ascii_name": "Cloudy",
-            "owner_name": "公网体验掌机",
-            "state": gp_config.STATE_AWAKE,
-            "ui_tab": 0,
-            "ui_sel": 0,
-            "status_ascii": "HAPPY 24.4C",
-            "last_speech": "你好呀，今天室温 24.4 度很舒服，带我出门遛弯或者去其他城市集邮吧。",
-            "note": "位于上海张江科学城，六大物理外设在线联动中",
-            "hunger": 82,
-            "mood": 86,
-            "energy": 84,
-            "intimacy": 42,
-            "xp": 95,
-            "total_steps": 148,
-            "daily_steps": 148,
-            "current_city": "SH",
-            "unlocked_cities": ["SH", "HZ"],
-            "snacks": {"生煎小鱼干": 2, "龙井茶酥": 1},
-            "streetpass_count": 2,
-            "visits_sent": 1,
-            "visits_received": 2,
-            "temp_c": 24.4,
-            "humi_pct": 51.8,
-            "light_v": 1.06,
-            "light_lux": 430,
-            "light_label": "室内自然光",
-            "light_code": "BRIGHT",
-            "is_dark": False,
-            "acc_g": 1.002,
-            "lat": 31.204620,
-            "lon": 121.587610,
-            "loc_source": "gnss_live",
-            "satellites": 11,
-            "ble_ready": True,
-            "ble_addr": "a5:0a:11:37:c8:02",
-            "ble_mode": "ADV_GATT_SERVER",
-            "net_online": True,
-            "mqtt_online": True,
-            "active_broker": "127.0.0.1:1883",
-            "ip_addr": "10.194.88.206",
-            "rsrp": -85,
-            "csq": 14,
-            "sinr": 15.8,
-            "audio_available": True,
-            "lcd_available": True,
-            "media": "UFS",
-            "media_free_bytes": 538400,
-            "mem_free_bytes": 114200,
-            "fw_version": gp_config.FW_VERSION,
-        }
+        base = self._base_demo_state(reset=True)
         # 写入 8 个历史平滑遥测点，方便首次打开就能看到物理传感器曲线
         if not self.store.list_telemetry(self.DEMO_ID, limit=2):
             for i in range(7):
@@ -417,7 +455,11 @@ class GeoPetDemoDirector:
             if cmd.get("light_v") is not None:
                 lv = round(float(cmd["light_v"]), 2)
                 st["light_v"] = lv
-                st["is_dark"] = lv >= float(st.get("thresholds", {}).get("dark_sleep_v", 2.35))
+                th = st.get("thresholds", {})
+                if lv >= float(th.get("dark_sleep_v", 2.35)):
+                    st["is_dark"] = True
+                elif lv <= float(th.get("bright_wake_v", 1.85)):
+                    st["is_dark"] = False
                 if st["is_dark"]:
                     st["light_label"], st["light_code"], st["light_lux"] = "暗黑/关灯", "DARK", 12
                 elif lv >= 1.55:
@@ -470,12 +512,13 @@ class GeoPetDemoDirector:
             lon = cmd.get("lon")
             city = gp_geo.get_city_by_code(code) if code else None
             if city is None and lat is not None and lon is not None:
-                city, _ = gp_geo.match_city(float(lat), float(lon), max_radius_km=200.0)
+                city, _ = gp_geo.match_city(float(lat), float(lon))
             if city is None:
                 return {"ok": False, "error": "city_not_matched"}
             st["lat"] = float(lat if lat is not None else city["lat"])
             st["lon"] = float(lon if lon is not None else city["lon"])
-            st["loc_source"] = "gnss_live"
+            st["loc_source"] = "virtual_travel"
+            st["satellites"] = 0
             st["current_city"] = city["code"]
             st["current_city_name"] = city["name"]
             st["current_landmark"] = city["landmark"]
@@ -498,13 +541,18 @@ class GeoPetDemoDirector:
                 else f"重游{city['name']}（{city['landmark']}），顺路打卡城市地标！"
             )
             self.store.upsert_pet_state(self.DEMO_ID, st, is_demo=True)
-            self.store.record_city_unlock(self.DEMO_ID, city["code"], st["lat"], st["lon"], "gnss_live")
+            self.store.record_city_unlock(self.DEMO_ID, city["code"], st["lat"], st["lon"], "virtual_travel")
             self.store.record_event(
                 self.DEMO_ID,
                 "city_unlocked" if newly else "city_visit",
                 f"抵达{city['name']}（{city['landmark']}），{'新解锁' if newly else '打卡'}限定精灵「{city['dex_pet']}」",
             )
             return {"ok": True, "newly_unlocked": newly, "city": city, "pet": self.store.get_pet(self.DEMO_ID)}
+
+        if act == "clear_travel":
+            st.update(lat=31.204620, lon=121.587610, loc_source="home_fallback", satellites=0, current_city="SH")
+            self.store.upsert_pet_state(self.DEMO_ID, st, is_demo=True)
+            return {"ok": True, "pet": self.store.get_pet(self.DEMO_ID)}
 
         if act == "streetpass_hit":
             peer_city_code = str(cmd.get("peer_city") or "XA").upper()
@@ -544,9 +592,9 @@ class GeoPetDemoDirector:
 
         if act == "update_config" and isinstance(cmd.get("config"), dict):
             th = dict(st.get("thresholds") or {})
-            for k in ("hot_temp_c", "cold_temp_c", "humid_pct_hi", "dark_sleep_v", "speaker_volume"):
-                if k in cmd["config"]:
-                    th[k] = cmd["config"][k]
+            th.update({k: v for k, v in cmd["config"].items() if k in gp_config.REMOTE_UPDATABLE_KEYS})
+            cfg = gp_config.sanitize_config(th)
+            th = {k: cfg[k] for k in gp_config.REMOTE_UPDATABLE_KEYS}
             st["thresholds"] = th
             self.store.upsert_pet_state(self.DEMO_ID, st, is_demo=True, record_history=False)
             self.store.record_event(self.DEMO_ID, "config_updated", "更新物理联动触发阈值", th)
@@ -557,52 +605,65 @@ class GeoPetDemoDirector:
 
         return {"ok": False, "error": "unsupported_demo_action"}
 
+    def _publish(self, target, cmd):
+        if not self.bridge.publish_command(target, cmd):
+            raise ConnectionError("MQTT 未连接，指令未发出")
+
     def trigger(self, scenario, target_device_id=None):
         sc = str(scenario or "reset").strip().lower()
+        if sc not in ("heat_wave", "lights_out", "city_walk", "cross_city_visit", "ble_streetpass", "feed_care", "reset"):
+            return {"ok": False, "error": "unknown_scenario"}
         target = str(target_device_id or self.DEMO_ID).strip()
-        is_real = (target != self.DEMO_ID) and (self.store.get_pet(target) is not None) and (not self.store.get_pet(target)["is_demo"])
+        is_real = target != self.DEMO_ID
+        if is_real:
+            pet = self.store.get_pet(target)
+            if not pet or pet["is_demo"]:
+                return {"ok": False, "error": "unknown_device"}
+            if (not self.bridge or not self.bridge.mqtt_status["connected"] or not pet["online"]
+                    or not pet["net_online"] or not pet["mqtt_online"]):
+                raise ConnectionError("掌机链路未就绪，场景指令未发出")
 
         with self._lock:
             self.active_scenario = sc
             if sc == "heat_wave":
                 self.step_note = "AHT20 升温至 32.4°C -> 宠物满头大汗并用中文 TTS 傲娇吐槽"
-                if is_real and self.bridge:
-                    self.bridge.publish_command(target, {"action": "simulate_env", "temp_c": 32.4, "humi_pct": 63.0, "light_v": 0.92, "duration_s": 40})
+                if is_real:
+                    self._publish(target, {"action": "simulate_env", "temp_c": 32.4, "humi_pct": 63.0, "light_v": 0.92, "duration_s": 40})
                     return {"ok": True, "scenario": sc, "target": target, "note": self.step_note}
                 return {"scenario": sc, "target": self.DEMO_ID, "note": self.step_note, **self.handle_demo_cmd({"action": "simulate_env", "temp_c": 32.4, "humi_pct": 63.0, "light_v": 0.92})}
 
             if sc == "lights_out":
                 self.step_note = "GL5528 光敏暗度升高至 2.74V -> 自动盖被子睡觉并恢复精力"
-                if is_real and self.bridge:
-                    self.bridge.publish_command(target, {"action": "simulate_env", "temp_c": 23.2, "humi_pct": 50.0, "light_v": 2.74, "duration_s": 40})
+                if is_real:
+                    self._publish(target, {"action": "simulate_env", "temp_c": 23.2, "humi_pct": 50.0, "light_v": 2.74, "duration_s": 40})
                     return {"ok": True, "scenario": sc, "target": target, "note": self.step_note}
                 return {"scenario": sc, "target": self.DEMO_ID, "note": self.step_note, **self.handle_demo_cmd({"action": "simulate_env", "temp_c": 23.2, "humi_pct": 50.0, "light_v": 2.74})}
 
             if sc == "city_walk":
                 self.step_note = "LIS2DH12 走路遛弯 +32 步并漫游抵达成都 -> 解锁限定精灵「滚滚竹林猫」"
-                if is_real and self.bridge:
-                    self.bridge.publish_command(target, {"action": "walk_steps", "steps": 32})
-                    self.bridge.publish_command(target, {"action": "travel_to", "city_code": "CD", "label": "成都·宽窄巷子"})
+                if is_real:
+                    self._publish(target, {"action": "walk_steps", "steps": 32})
+                    self._publish(target, {"action": "travel_to", "city_code": "CD", "label": "成都·宽窄巷子"})
                     return {"ok": True, "scenario": sc, "target": target, "note": self.step_note}
                 self.handle_demo_cmd({"action": "walk_steps", "steps": 32})
                 return {"scenario": sc, "target": self.DEMO_ID, "note": self.step_note, **self.handle_demo_cmd({"action": "travel_to", "city_code": "CD"})}
 
             if sc == "cross_city_visit":
-                self.step_note = "4G 跨城语音明信片串门：来自北京的「京城糖球」寄来冰糖葫芦鱼饼与原声留言"
+                self.step_note = "4G 跨城语音明信片串门：来自北京的「京城糖球」寄来冰糖葫芦鱼饼与合成风铃示例"
                 v = self.store.create_visit(
                     {
                         "from_pet_id": "friend_pet_bj",
                         "to_pet_id": target,
                         "from_city": "BJ",
-                        "message_text": "跨城 4G 特快到达！给你带了冰糖葫芦鱼饼和一段现录的风铃语音明信片。",
+                        "message_text": "跨城 4G 特快到达！给你带了冰糖葫芦鱼饼和一段合成风铃示例音频。",
                         "gift_snack": "冰糖葫芦鱼饼",
                         "motif": "palace",
                     },
                     wav_bytes=None,
-                    is_demo=False,
+                    is_demo=not is_real,
                 )
-                if is_real and self.bridge:
-                    self.bridge.publish_command(
+                if is_real:
+                    self._publish(
                         target,
                         {
                             "action": "play_visit_voice",
@@ -624,10 +685,10 @@ class GeoPetDemoDirector:
                 return {"ok": True, "scenario": sc, "target": target, "note": self.step_note, "visit": v}
 
             if sc == "ble_streetpass":
-                self.step_note = "3DS 式 BLE 街头擦肩：近距捕获 31B UKPET 自定义广播帧，互换名片与肉夹馍脆饼"
+                self.step_note = "3DS 式 BLE 街头擦肩：模拟接收 UKPET 广播帧，互换名片与肉夹馍脆饼"
                 adv = gp_ble_pass.build_streetpass_adv_hex("ble_xian_99", "CHANGAN", 6, "WALKING", "XA", 2)
-                if is_real and self.bridge:
-                    self.bridge.publish_command(
+                if is_real:
+                    self._publish(
                         target,
                         {
                             "action": "streetpass_hit",
@@ -662,17 +723,17 @@ class GeoPetDemoDirector:
 
             if sc == "feed_care":
                 self.step_note = "投喂城市限定特产零食并触发宠物开心反馈"
-                if is_real and self.bridge:
-                    self.bridge.publish_command(target, {"action": "feed"})
+                if is_real:
+                    self._publish(target, {"action": "feed"})
                     return {"ok": True, "scenario": sc, "target": target, "note": self.step_note}
                 return {"scenario": sc, "target": self.DEMO_ID, "note": self.step_note, **self.handle_demo_cmd({"action": "feed"})}
 
             # default: reset
             self.active_scenario = "idle"
             self.step_note = "已重置为舒适自然环境（24.4°C / 51.8%RH / 自然光）"
-            if is_real and self.bridge:
-                self.bridge.publish_command(target, {"action": "clear_env_override"})
-                self.bridge.publish_command(target, {"action": "clear_travel"})
+            if is_real:
+                self._publish(target, {"action": "clear_env_override"})
+                self._publish(target, {"action": "clear_travel"})
                 return {"ok": True, "scenario": "reset", "target": target, "note": self.step_note}
             self.seed_demo_pet(force_reset=True)
             return {"ok": True, "scenario": "reset", "target": self.DEMO_ID, "note": self.step_note, "pet": self.store.get_pet(self.DEMO_ID)}
@@ -822,11 +883,11 @@ def _make_handler(ctx):
                     200,
                     {
                         "pets": pets,
-                        "city_atlas": list(gp_geo.CITY_ATLAS),
+                        "city_atlas": MAP_ATLAS,
                         "friends": list(FRIEND_DIRECTORY),
                         "city_unlocks": ctx.store.list_city_unlocks(device_id=sel_dev if sel_dev else None),
                         "visits": ctx.store.list_visits(limit=40),
-                        "streetpass_logs": ctx.store.list_streetpass_logs(limit=40),
+                        "streetpass_logs": ctx.store.list_streetpass_logs(limit=40, device_id=sel_dev),
                         "telemetry": telemetry,
                         "telemetry_device_id": sel_dev,
                         "events": ctx.store.list_events(limit=50),
@@ -1018,6 +1079,9 @@ def _make_handler(ctx):
                         addr=data.get("peer_ble_addr", ""),
                         rssi=data.get("rssi", -56),
                     )
+                    if peer is None:
+                        self._send_json(400, {"ok": False, "error": "invalid_streetpass_frame"})
+                        return
                 if peer is None:
                     peer = {
                         "peer_id": str(data.get("peer_id") or "web_ble_peer")[:48],
@@ -1030,13 +1094,15 @@ def _make_handler(ctx):
                         "via": str(data.get("via") or "web_bluetooth"),
                         "adv_hex": str(adv_hex or ""),
                     }
-                rec = ctx.store.record_streetpass(did, peer)
-                ctx.store.record_event(did, "ble_streetpass", f"BLE 街头擦肩成功：{rec['peer_name']}（{rec['via']}）", rec)
-                if did != ctx.director.DEMO_ID:
-                    ctx.bridge.publish_command(did, {"action": "streetpass_hit", **rec})
+                # A report is a request. Only the demo engine or a subsequent
+                # event from the board can confirm an actual encounter.
+                cmd = {"action": "streetpass_hit", **peer}
+                if did == ctx.director.DEMO_ID:
+                    self._send_json(201, ctx.director.handle_demo_cmd(cmd))
+                elif ctx.bridge.publish_command(did, cmd):
+                    self._send_json(202, {"ok": True, "pending": True})
                 else:
-                    ctx.director.handle_demo_cmd({"action": "streetpass_hit", **rec})
-                self._send_json(201, {"ok": True, "streetpass": rec})
+                    self._send_json(503, {"ok": False, "error": "MQTT 未连接，指令未发出"})
                 return
 
             if path.startswith("/api/devices/") and path.endswith("/cmd"):
@@ -1047,11 +1113,20 @@ def _make_handler(ctx):
                 cmd = self._parse_json_dict(max_bytes=65536)
                 if cmd is None:
                     return
+                if cmd.get("action") == "travel_to":
+                    try:
+                        _normalise_travel(cmd)
+                    except (KeyError, ValueError, TypeError, OverflowError):
+                        self._send_json(400, {"ok": False, "error": "invalid_coordinates"})
+                        return
                 if did == ctx.director.DEMO_ID:
                     res = ctx.director.handle_demo_cmd(cmd)
                     self._send_json(200 if res.get("ok") else 400, {"demo": True, **res})
                     return
                 delivered = ctx.bridge.publish_command(did, cmd)
+                if not delivered:
+                    self._send_json(503, {"ok": False, "error": "MQTT 未连接，指令未发出"})
+                    return
                 self._send_json(
                     200,
                     {
@@ -1067,8 +1142,15 @@ def _make_handler(ctx):
                 data = self._parse_json_dict(max_bytes=65536)
                 if data is None:
                     return
-                res = ctx.director.trigger(data.get("scenario", "reset"), target_device_id=data.get("device_id"))
-                self._send_json(200, res)
+                try:
+                    res = ctx.director.trigger(data.get("scenario", "reset"), target_device_id=data.get("device_id"))
+                except ConnectionError as exc:
+                    self._send_json(503, {"ok": False, "error": str(exc)})
+                    return
+                if res.get("ok"):
+                    self._send_json(200, res)
+                else:
+                    self._send_json(404 if res.get("error") == "unknown_device" else 400, res)
                 return
 
             self._send_json(404, {"error": "not_found"})

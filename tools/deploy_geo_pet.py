@@ -5,13 +5,11 @@ import ast
 import base64
 import glob
 import hashlib
-import json
+from pathlib import Path
 import os
 import struct
 import subprocess
-import sys
 import time
-import serial
 
 SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "micropython", "geo_pet"))
 
@@ -27,6 +25,7 @@ FLASH_FILES = [
     "gp_ble_pass.py",
     "gp_lcd.py",
     "gp_comms.py",
+    "gp_mqtt_audio.py",
     "gp_app.py",
 ]
 
@@ -176,26 +175,29 @@ def strip_python_source(src_text, filename):
         compact = "\n".join(compact_lines) + "\n"
         compile(compact, filename, "exec")
         return compact.encode("utf-8")
-    except Exception:
-        return src_text.encode("utf-8")
+    except Exception as exc:
+        raise ValueError(f"{filename}: 无法完成 AST 压缩和语法检查") from exc
 
 
 def upload_file(ser, remote_path, data_bytes):
-    """单次文件句柄批处理写入 + SHA-256 校验，减少 Flash 扇区擦写次数，提速 5 倍以上。"""
+    """单次打开暂存文件，每批写 6 块并在关闭刷盘后校验 SHA-256。"""
     digest = hashlib.sha256(data_bytes).hexdigest()
     exec_raw_paste(ser, f"f = open({remote_path!r}, 'wb')\n")
     batch_chunks = 6
     chunk_size = 768
     chunks = [data_bytes[i : i + chunk_size] for i in range(0, len(data_bytes), chunk_size)]
-    for i in range(0, len(chunks), batch_chunks):
-        lines = ["import ubinascii"]
-        for ch in chunks[i : i + batch_chunks]:
-            b64 = base64.b64encode(ch).decode("ascii")
-            lines.append(f"f.write(ubinascii.a2b_base64({b64!r}))")
-        exec_raw_paste(ser, "\n".join(lines) + "\n", timeout=35.0)
+    try:
+        for i in range(0, len(chunks), batch_chunks):
+            lines = ["import ubinascii"]
+            for ch in chunks[i : i + batch_chunks]:
+                b64 = base64.b64encode(ch).decode("ascii")
+                lines.append(f"if f.write(ubinascii.a2b_base64({b64!r})) != {len(ch)}: raise OSError('short write')")
+            exec_raw_paste(ser, "\n".join(lines) + "\n", timeout=35.0)
+    finally:
+        exec_raw_paste(ser, "f.close()\n")
     out = exec_raw_paste(
         ser,
-        "f.close()\n"
+        "import os, pyb\nos.sync()\npyb.sync()\n"
         f"import uhashlib, ubinascii, gc\nh=uhashlib.sha256()\nf=open({remote_path!r},'rb')\n"
         "while True:\n c=f.read(512)\n if not c: break\n h.update(c)\nf.close()\n"
         "gc.collect()\n"
@@ -206,8 +208,166 @@ def upload_file(ser, remote_path, data_bytes):
     return len(data_bytes)
 
 
+def build_firmware():
+    """Compile every source locally before interrupting a running device."""
+    directory = Path(SRC_DIR)
+    if {p.name for p in directory.glob("*.py")} != set(FLASH_FILES):
+        raise ValueError("固件目录与部署清单不一致")
+    return {
+        name: strip_python_source((directory / name).read_text(encoding="utf-8"), name)
+        for name in FLASH_FILES
+    }
+
+
+# Keep both renames, optional restoration and verification inside a single
+# Raw-Paste call. The host can disconnect while the board is still executing.
+_DEVICE_FILES = """
+import os, pyb, gc, ubinascii, uhashlib
+def gp_hash(path):
+    h = uhashlib.sha256()
+    with open(path, 'rb') as f:
+        while True:
+            part = f.read(512)
+            if not part:
+                break
+            h.update(part)
+    gc.collect()
+    return ubinascii.hexlify(h.digest()).decode()
+def gp_sync():
+    os.sync()
+    pyb.sync()
+def gp_activate(name, before, after):
+    path = '/flash/' + name
+    new = path + '.new'
+    old = path + '.old'
+    files = os.listdir('/flash')
+    if name + '.old' in files or gp_hash(new) != after:
+        raise ValueError('staged module changed')
+    if (gp_hash(path) if name in files else '-') != before:
+        raise ValueError('installed module changed')
+    if before != '-':
+        os.rename(path, old)
+    installed = False
+    try:
+        os.rename(new, path)
+        installed = True
+        gp_sync()
+        if gp_hash(path) != after:
+            raise ValueError('installed digest mismatch')
+    except Exception:
+        if installed:
+            os.rename(path, new)
+        if before != '-':
+            os.rename(old, path)
+        gp_sync()
+        raise
+    if before != '-':
+        os.remove(old)
+        gp_sync()
+"""
+
+
+def _read_manifest(ser, names):
+    out = exec_raw_paste(ser, """
+gp_files = os.listdir('/flash')
+for gp_name in %r:
+    if gp_name + '.new' in gp_files or gp_name + '.old' in gp_files:
+        raise ValueError('pending recovery: ' + gp_name)
+    print(gp_name, gp_hash('/flash/' + gp_name) if gp_name in gp_files else '-')
+""" % list(names))
+    hashes = dict(row.split() for row in out.splitlines() if row.strip())
+    if set(hashes) != set(names):
+        raise RuntimeError("未能完整读取板端模块清单")
+    return hashes
+
+
+def sync_firmware(ser, firmware, verify_only=False):
+    if set(firmware) != set(FLASH_FILES):
+        raise ValueError("incomplete firmware manifest")
+    exec_raw_paste(ser, _DEVICE_FILES)
+    expected = {name: hashlib.sha256(data).hexdigest() for name, data in firmware.items()}
+    installed = _read_manifest(ser, firmware)
+    # Commit entry points last. A power loss may still leave a mixed release.
+    order = sorted(FLASH_FILES, key=lambda name: name in ("main.py", "boot.py"))
+    changed = [name for name in order if installed[name] != expected[name]]
+    if verify_only and changed:
+        raise ValueError("板端缺失或与本地不一致的模块 " + ", ".join(changed))
+    if changed:
+        sizes = [(name, len(firmware[name])) for name in changed]
+        exec_raw_paste(ser, """
+def gp_preflight(sizes):
+    stat = os.statvfs('/flash')
+    unit = stat[1] or stat[0]
+    free = stat[3]
+    for name, size in sizes:
+        free -= (size + unit - 1) // unit
+        if free < 1:
+            raise OSError('not enough staging space for ' + name)
+        if name in gp_files:
+            free += (os.stat('/flash/' + name)[6] + unit - 1) // unit
+gp_preflight(%r)
+""" % sizes)
+    for name in changed:
+        upload_file(ser, "/flash/" + name + ".new", firmware[name])
+        exec_raw_paste(ser, "gp_activate(%r, %r, %r)" % (name, installed[name], expected[name]))
+        print(f"  [OK] /flash/{name:<18} {len(firmware[name]):>6} B")
+    if changed and _read_manifest(ser, firmware) != expected:
+        raise RuntimeError("整套模块回读校验失败")
+    total = sum(map(len, firmware.values()))
+    print(f"[FLASH] {len(firmware)} 个模块 SHA-256 一致，共 {total} B，本次写入 {len(changed)} 个")
+    return changed
+
+
+def merge_config(ser, override):
+    """Merge the requested non-secret fields on the device. Don't print existing values."""
+    if not override or not set(override) <= {"device_id", "cloud_host", "mqtt_broker"}:
+        raise ValueError("unsupported provisioning keys")
+    exec_raw_paste(ser, """
+import os, pyb, json
+def apply_config(changes):
+    name = 'gp_config.json'
+    path = '/flash/' + name
+    files = os.listdir('/flash')
+    if name + '.tmp' in files or name + '.old' in files:
+        raise ValueError('config recovery pending')
+    cfg = {}
+    if name in files:
+        with open(path, 'rb') as src:
+            cfg = json.loads(src.read().decode('utf-8'))
+        if not isinstance(cfg, dict):
+            raise ValueError('invalid config')
+    if all(cfg.get(k) == changes[k] for k in changes):
+        return
+    cfg.update(changes)
+    raw = json.dumps(cfg).encode('utf-8')
+    with open(path + '.tmp', 'wb') as dst:
+        if dst.write(raw) != len(raw):
+            raise OSError('config short write')
+    os.sync()
+    pyb.sync()
+    with open(path + '.tmp', 'rb') as dst:
+        if dst.read() != raw:
+            raise OSError('config verification failed')
+    if name in files:
+        os.rename(path, path + '.old')
+    try:
+        os.rename(path + '.tmp', path)
+    except Exception:
+        if name in files:
+            os.rename(path + '.old', path)
+        raise
+    os.sync()
+    pyb.sync()
+    if name in files:
+        os.remove(path + '.old')
+        os.sync()
+        pyb.sync()
+apply_config(%r)
+""" % override)
+
+
 def find_default_port():
-    cands = sorted(glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*"))
+    cands = sorted(glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*") + glob.glob("/dev/cu.usbmodem*"))
     return cands[0] if cands else "/dev/ttyACM0"
 
 
@@ -215,20 +375,33 @@ def main():
     parser = argparse.ArgumentParser(description="一键压缩烧录「现世拓麻歌子」MicroPython 固件并执行真机验证")
     parser.add_argument("--port", default=find_default_port())
     parser.add_argument("--baud", type=int, default=115200)
-    parser.add_argument("--device-id", default="geo_pet_01")
+    parser.add_argument("--device-id", default="")
     parser.add_argument("--cloud-host", default="")
     parser.add_argument("--mqtt-broker", default="")
     parser.add_argument("--clean-old", action="store_true", help="清理 /flash 下旧项目残留 .py 文件")
     parser.add_argument("--skip-upload", action="store_true", help="跳过固件上传，直接执行自检/联调")
+    parser.add_argument("--verify-only", action="store_true", help="只比对全部模块的 SHA-256，不修改文件")
+    parser.add_argument("--silent-test", action="store_true", help="仅做本机 3 秒全零 WAV 回环和播放完成回调，不录音、不发信")
     parser.add_argument("--self-test", action="store_true", help="烧录后执行外设与 BLE 广播本地自检")
-    parser.add_argument("--live-test", action="store_true", help="执行 4G 语音明信片实网收发、TTS 吐槽、原声播报与擦肩全链路测试")
+    parser.add_argument("--live-test", action="store_true", help="会真实录音、寄信、播放 TTS 和明信片")
     parser.add_argument("--reboot", action="store_true", help="完成后软重启自动运行 main.py")
     args = parser.parse_args()
+    provisioning = bool(args.cloud_host or args.mqtt_broker or args.device_id)
+    if args.verify_only and (args.skip_upload or args.clean_old or provisioning or args.live_test
+                             or args.self_test or args.silent_test):
+        parser.error("--verify-only 仅可与串口参数和 --reboot 一起使用")
+    if args.skip_upload and (args.clean_old or provisioning):
+        parser.error("--skip-upload 不允许清理旧文件或修改配置")
+    if args.live_test and (args.self_test or args.silent_test):
+        parser.error("录音发信联调与静音/外设自检不能并用")
+    firmware = None if args.skip_upload else build_firmware()
 
     if not wait_for_port_free(args.port, timeout=30.0):
         raise RuntimeError(f"串口 {args.port} 持续被其他进程占用")
 
-    ser = serial.Serial(args.port, args.baud, timeout=0.2)
+    import serial
+
+    ser = serial.Serial(args.port, args.baud, timeout=0.2, write_timeout=5, exclusive=True)
     try:
         try:
             enter_raw_repl(ser)
@@ -255,43 +428,28 @@ def main():
             ).strip()
             print(out)
 
-        if not args.skip_upload:
-            total_bytes = 0
-            for fn in FLASH_FILES:
-                src_path = os.path.join(SRC_DIR, fn)
-                raw_text = open(src_path, encoding="utf-8").read()
-                compact = strip_python_source(raw_text, fn)
-                sz = upload_file(ser, "/flash/" + fn, compact)
-                total_bytes += sz
-                print(f"  [OK] /flash/{fn:<16} {sz:>6} B (raw {len(raw_text.encode('utf-8'))} B)")
+        if firmware is not None:
+            sync_firmware(ser, firmware, verify_only=args.verify_only)
 
-            if args.cloud_host or args.mqtt_broker or args.device_id != "geo_pet_01":
-                override = {"device_id": args.device_id}
+            if args.cloud_host or args.mqtt_broker or args.device_id:
+                override = {}
+                if args.device_id:
+                    override["device_id"] = args.device_id
                 if args.cloud_host:
                     override["cloud_host"] = args.cloud_host
                 if args.mqtt_broker:
                     override["mqtt_broker"] = args.mqtt_broker
-                cfg_bytes = json.dumps(override).encode("utf-8")
-                upload_file(ser, "/flash/gp_config.json", cfg_bytes)
-                print(f"  [OK] 写入自定义配置 /flash/gp_config.json -> {override}")
-
-            stat_out = exec_raw_paste(
-                ser,
-                "import os, gc\n"
-                "st = os.statvfs('/flash')\n"
-                "gc.collect()\n"
-                "print('FLASH_FREE:', st[0]*st[3], 'FLASH_TOTAL:', st[0]*st[2], 'RAM_FREE:', gc.mem_free())\n",
-            ).strip()
-            print(f"[FLASH] 全部 {len(FLASH_FILES)} 个模块共 {total_bytes} B 校验通过 | {stat_out}")
+                merge_config(ser, override)
+                print("  [OK] 已更新指定的配置项，保留其他本机设置")
 
         def _fresh_raw_heap():
             ser.reset_input_buffer()
             ser.write(b"\x04")
-            _read_until(ser, b"raw REPL; CTRL-B to exit\r\n>", timeout=8.0)
+            _read_until(ser, b"raw REPL; CTRL-B to exit\r\n>", timeout=45.0)
 
         if args.self_test:
             _fresh_raw_heap()
-            print("[SELF-TEST] 正在验证真机传感器、LCD、BLE 31B 广播与 GATT 0xFFF0...")
+            print("[SELF-TEST] 正在验证传感器、LCD、BLE 初始化和模拟帧...")
             st_code = """
 import sys, gc
 if '/flash' not in sys.path:
@@ -303,22 +461,39 @@ import gp_ble_pass
 gc.collect()
 print('IMPORT_RAM_FREE:', gc.mem_free())
 app = gp_app.GeoPetApp(cfg_override={'mqtt_broker': '', 'mqtt_backup_broker': ''})
-info = app.boot()
-print('BOOT_JSON:', info)
+app.storage.save_pet_state = lambda obj: False
+app.storage.save_last_location = lambda obj: False
+app.audio.available = False
+app.sensors.sample_environment()
+app.sensors.sample_motion()
+app._evaluate_physical_state(speak_hw=False)
+app.render_lcd(force=True)
+app.ble.start(app.pet, mood_state=app.state, level=app.pet["level"], stage_idx=app._stage_idx())
+print('HW:', app.state, app.storage.media_name, app.lcd.available, app.ble.mode_label, app.sensors.has_joystick)
+app.ble.stop()
 adv = gp_ble_pass.build_streetpass_adv_hex('ble_peer_hz', 'YUZU', 4, 'WALKING', 'HZ', 2)
 sp = app.handle_command({'action': 'streetpass_hit', 'adv_hex': adv, 'rssi': -53})
 print('STREETPASS_OK:', sp.get('ok'), 'GIFT:', (sp.get('peer') or {}).get('exchanged_gift'))
 city_res = app.handle_command({'action': 'travel_to', 'city_code': 'CD'})
 print('CITY_UNLOCK_OK:', city_res.get('ok'), 'CITY:', city_res.get('current_city'))
-app.ble.stop()
+if not sp.get('ok') or not city_res.get('ok') or app.pet.get('current_city') != 'CD':
+    raise RuntimeError('local state check failed')
 gc.collect()
 print('SELF_TEST_RAM_FREE:', gc.mem_free())
 """
             print(exec_raw_paste(ser, st_code, timeout=45.0).strip())
 
+        if args.silent_test:
+            _fresh_raw_heap()
+            src = Path(__file__).with_name("silent_wav.py").read_text(encoding="utf-8")
+            report = exec_raw_paste(ser, src, timeout=100).strip()
+            print(report)
+            if "PLAY_END_MS" not in report or "SCRATCH_REMOVED MIC_IDLE" not in report:
+                raise RuntimeError("静音自检结果不完整")
+
         if args.live_test:
             _fresh_raw_heap()
-            print("[LIVE-TEST] 正在执行真机 4G 实网端到端验证（MQTT + TTS + MIC1 录音上传 + 8KB Range 下载 + 喇叭原声回放）...")
+            print("[LIVE-TEST] 正在执行实网录音、语音明信片传输与喇叭播音...")
             lt_code = """
 import sys, time, gc
 if '/flash' not in sys.path:
@@ -328,7 +503,7 @@ import gp_app
 gc.collect()
 app = gp_app.GeoPetApp()
 info = app.boot()
-print('LIVE_BOOT:', info)
+print('LIVE_BOOT:', info['state'], info['mqtt_online'], info['media'])
 app.handle_command({'action': 'simulate_env', 'temp_c': 31.8, 'humi_pct': 60.0, 'light_v': 1.0, 'duration_s': 20})
 print('LIVE_HOT_STATE:', app.state, 'SPEECH:', app.pet.get('last_speech'))
 ok_r, msg_r = app.begin_voice_postcard('friend_pet_bj')

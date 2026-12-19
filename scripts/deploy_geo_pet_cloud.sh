@@ -24,10 +24,15 @@ if [ -z "$EXTRA_BROKER" ]; then
 fi
 
 if [ "$EXTRA_BROKER" != "none" ]; then
-  if ! [[ "$EXTRA_BROKER" =~ ^[A-Za-z0-9.-]+:[0-9]{1,5}$ ]]; then
+  if ! [[ "$EXTRA_BROKER" =~ ^[A-Za-z0-9.-]+:[0-9]{1,5}$ ]] || (( 10#${EXTRA_BROKER##*:} < 1 || 10#${EXTRA_BROKER##*:} > 65535 )); then
     echo "[ERROR] 无效的 extra-broker 格式: '${EXTRA_BROKER}'（请使用 host:port 或 none）" >&2
     exit 2
   fi
+fi
+
+if ! [[ "$HTTPS_DOMAIN" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+  echo "[ERROR] HTTPS 域名无效" >&2
+  exit 2
 fi
 
 REMOTE_DIR="/opt/quectel-geo-pet"
@@ -44,6 +49,7 @@ python3 -m py_compile \
   "$ROOT_DIR/micropython/geo_pet/gp_geo.py" \
   "$ROOT_DIR/micropython/geo_pet/gp_ble_pass.py" \
   "$ROOT_DIR/server/mqtt_lite.py" \
+  "$ROOT_DIR/server/mqtt_audio.py" \
   "$ROOT_DIR/server/geo_pet_engine.py" \
   "$ROOT_DIR/server/geo_pet_server.py"
 
@@ -85,6 +91,7 @@ rsync -az -e "ssh $SSH_OPTS" \
   "$ROOT_DIR/server/geo_pet_server.py" \
   "$ROOT_DIR/server/geo_pet_engine.py" \
   "$ROOT_DIR/server/mqtt_lite.py" \
+  "$ROOT_DIR/server/mqtt_audio.py" \
   "${REMOTE_HOST}:${REMOTE_DIR}/server/"
 
 rsync -az -e "ssh $SSH_OPTS" \
@@ -113,6 +120,22 @@ BIND_PORT="$4"
 PUBLIC_URL="$5"
 EXTRA_BROKER="$6"
 
+SNIPPET_FILE="/etc/nginx/snippets/quectel-coexist-geo-pet.conf"
+AUTH_FILE="/etc/nginx/geo-pet.htpasswd"
+if [ -f "$SNIPPET_FILE" ]; then
+  # Keep custom realms, password-file paths, proxy headers and any extra
+  # access controls intact. Existing routes are never rewritten.
+  if ! grep -Eq '^[[:space:]]*auth_basic[[:space:]]+[^;]+;' "$SNIPPET_FILE" ||
+     grep -Eq '^[[:space:]]*auth_basic[[:space:]]+off[[:space:]]*;' "$SNIPPET_FILE" ||
+     ! grep -Eq '^[[:space:]]*auth_basic_user_file[[:space:]]+[^;]+;' "$SNIPPET_FILE"; then
+    echo "[ERROR] 现有路由缺少可确认的 Basic Auth 配置，已保留原文件" >&2
+    exit 1
+  fi
+elif [ ! -s "$AUTH_FILE" ]; then
+  echo "[ERROR] 新路由需要预先配置 ${AUTH_FILE}" >&2
+  exit 1
+fi
+
 if ss -tulpn | grep -q ":${BIND_PORT} " && ! systemctl is-active --quiet "${SERVICE_NAME}.service"; then
   echo "[ERROR] 端口 ${BIND_PORT} 已被其他进程占用，中止部署以防冲突" >&2
   ss -tulpn | grep ":${BIND_PORT} " >&2
@@ -133,6 +156,7 @@ Wants=network-online.target mosquitto.service
 [Service]
 Type=simple
 WorkingDirectory=${REMOTE_DIR}/server
+EnvironmentFile=-/etc/default/${SERVICE_NAME}
 ExecStart=/usr/bin/python3 -u ${REMOTE_DIR}/server/geo_pet_server.py --host ${BIND_HOST} --port ${BIND_PORT} --broker 127.0.0.1 --mqtt-port 1883 ${EXTRA_ARGS} --db ${REMOTE_DIR}/data/geo_pet.db --public-url ${PUBLIC_URL} --seed-demo
 Restart=always
 RestartSec=3
@@ -143,14 +167,9 @@ StandardError=journal
 WantedBy=multi-user.target
 EOF
 
-SNIPPET_FILE="/etc/nginx/snippets/quectel-coexist-geo-pet.conf"
-BACKUP_FILE=""
-if [ -f "$SNIPPET_FILE" ]; then
-  BACKUP_FILE="${SNIPPET_FILE}.bak.$$"
-  cp "$SNIPPET_FILE" "$BACKUP_FILE"
-fi
-
-cat >"$SNIPPET_FILE" <<EOF
+CREATED_SNIPPET=0
+if [ ! -f "$SNIPPET_FILE" ]; then
+  cat >"$SNIPPET_FILE" <<EOF
 # UniKnect 现世拓麻歌子（4G 物理世界联动电子宠物掌机）共存路由（托管于 /pet/，不干扰其他服务）
 location = /pet {
     return 301 https://\$host/pet/;
@@ -158,6 +177,8 @@ location = /pet {
 
 location ^~ /pet/ {
     if (\$scheme != https) { return 403; }
+    auth_basic "Geo Pet";
+    auth_basic_user_file ${AUTH_FILE};
     proxy_pass http://${BIND_HOST}:${BIND_PORT}/;
     proxy_http_version 1.1;
     proxy_set_header Host \$host;
@@ -168,17 +189,16 @@ location ^~ /pet/ {
     proxy_read_timeout 60s;
 }
 EOF
+  CREATED_SNIPPET=1
+fi
 
 if ! nginx -t; then
-  echo "[ERROR] nginx -t 校验失败，正在回滚 ${SNIPPET_FILE}" >&2
-  if [ -n "$BACKUP_FILE" ] && [ -f "$BACKUP_FILE" ]; then
-    mv "$BACKUP_FILE" "$SNIPPET_FILE"
-  else
+  echo "[ERROR] nginx -t 校验失败，保留原有配置" >&2
+  if [ "$CREATED_SNIPPET" -eq 1 ]; then
     rm -f "$SNIPPET_FILE"
   fi
   exit 1
 fi
-[ -n "$BACKUP_FILE" ] && rm -f "$BACKUP_FILE"
 
 systemctl daemon-reload
 systemctl enable "${SERVICE_NAME}.service" >/dev/null 2>&1 || true
@@ -188,19 +208,19 @@ systemctl reload nginx
 sleep 2
 systemctl is-active --quiet "${SERVICE_NAME}.service"
 systemctl is-active --quiet nginx.service
-echo "[OK] 远端服务 ${SERVICE_NAME} 与 Nginx 共存路由运行正常"
+curl -fsS --max-time 5 "http://${BIND_HOST}:${BIND_PORT}/api/health" |
+  python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("status") != "ok")'
+echo "[OK] 本机后端健康检查通过"
 REMOTE_EOF
 
-# 4. 公网端到端无冲突验活
-echo "=== 公网 HTTPS 验活 ==="
+# 4. Check the anonymous access boundary separately from backend health.
+echo "=== 公网 HTTPS 访问控制检查 ==="
 CURL_OPTS=(-4 --connect-timeout 12 --max-time 25 --retry 4 --retry-delay 2 --retry-all-errors)
-curl "${CURL_OPTS[@]}" -fsSI "${PUBLIC_URL}" | head -n 5
-echo "--- /pet/api/health ---"
-curl "${CURL_OPTS[@]}" -fsS "${PUBLIC_URL}api/health"
-echo ""
-code="$(curl "${CURL_OPTS[@]}" -s -o /dev/null -w '%{http_code}' "${PUBLIC_URL}api/health")"
-if [ "$code" != "200" ]; then
-  echo "[ERROR] ${PUBLIC_URL}api/health 状态异常: HTTP ${code}" >&2
-  exit 1
-fi
-echo "=== 部署与公网验活完成: ${PUBLIC_URL} ==="
+for path in "" "api/health" "api/state"; do
+  code="$(curl "${CURL_OPTS[@]}" -sS -o /dev/null -w '%{http_code}' "${PUBLIC_URL}${path}")"
+  if [ "$code" != "401" ]; then
+    echo "[ERROR] ${PUBLIC_URL}${path} 匿名请求应返回 401，实际 HTTP ${code}" >&2
+    exit 1
+  fi
+done
+echo "[OK] 匿名访问已被拒绝。登录后验活可用 tools/verify_geo_pet.py --https-url ${PUBLIC_URL} --basic-auth-file <file>"

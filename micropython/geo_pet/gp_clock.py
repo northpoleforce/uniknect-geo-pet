@@ -11,6 +11,8 @@ _EPOCH_OFFSET = 946684800 if time.gmtime(0)[0] == 2000 else 0
 _TZ_OFFSET_S = 8 * 3600
 _MIN_VALID_UNIX = 1704067200  # 2024-01-01 00:00:00 UTC
 
+_anchor = None
+
 _MONTHS = {
     "Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
     "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12,
@@ -21,6 +23,12 @@ def ticks_ms():
     if hasattr(time, "ticks_ms"):
         return time.ticks_ms()
     return int(time.monotonic() * 1000)
+
+
+def ticks_add(t, ms):
+    if hasattr(time, "ticks_add"):
+        return time.ticks_add(t, ms)
+    return t + ms
 
 
 def ticks_diff(a, b):
@@ -63,15 +71,40 @@ def format_local_hhmm(ts=None):
 
 
 def set_rtc_tuple(utc_tuple):
+    global _anchor
     if machine is None or not hasattr(machine, "RTC"):
         return False
     try:
-        y, mo, d, hh, mm, ss = [int(x) for x in utc_tuple[:6]]
+        (y, mo, d, hh, mm, ss) = [int(x) for x in utc_tuple[:6]]
+        stamp = time.mktime((y, mo, d, hh, mm, ss, 0, 0))
+        normalized = time.gmtime(stamp)
+        if normalized[:6] != (y, mo, d, hh, mm, ss) or not 2024 <= y <= 2099:
+            return False
         rtc = machine.RTC()
-        rtc.datetime((y, mo, d, 1, hh, mm, ss, 0))
+        rtc.datetime((y, mo, d, normalized[6] + 1, hh, mm, ss, 0))
+        _anchor = (ticks_ms(), stamp)
         return True
     except Exception:
         return False
+
+
+def correct_rtc_drift():
+    # Use monotonic time between network/GNSS fixes: the LSI RTC runs slow.
+    global _anchor
+    if machine is None or not is_clock_valid():
+        return
+    now = ticks_ms()
+    if _anchor is None:
+        _anchor = (now, int(time.time()))
+        return
+    dt = ticks_diff(now, _anchor[0])
+    if dt < 0:
+        _anchor = (now, int(time.time()))
+    elif dt >= 30000:
+        expected = _anchor[1] + dt // 1000
+        if abs(expected - int(time.time())) >= 2:
+            set_rtc_tuple(time.gmtime(expected))
+        _anchor = (ticks_add(now, -(dt % 1000)), expected)
 
 
 def parse_http_date(header_text):

@@ -35,3 +35,9 @@ Thumbs.db
 *.swp
 *.swo
 *~
+
+# Local board provisioning and encrypted backups
+gp_config.json*
+gp_secrets.json*
+*.fernet
+*.fat

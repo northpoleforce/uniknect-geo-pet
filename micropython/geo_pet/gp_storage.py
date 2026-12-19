@@ -1,8 +1,23 @@
-# gp_storage.py - 电子宠物养成 JSON 持久化 (/flash/gp_state.json) + 自适应 SD:/UFS: 语音明信片存储
+# gp_storage.py - 只读启动配置，养成、阈值、定位和语音存入 SD:/UFS:。
 
 import json
 import os
 import struct
+
+
+def _flush_flash():
+    if hasattr(os, "sync"):
+        try:
+            os.sync()
+        except Exception:
+            pass
+    try:
+        import pyb
+
+        if hasattr(pyb, "sync"):
+            pyb.sync()
+    except Exception:
+        pass
 
 
 class _LocalMediaBackend:
@@ -10,6 +25,8 @@ class _LocalMediaBackend:
         self.base_dir = base_dir.rstrip("/")
         self.media_name = "LOCAL"
         self.prefix = ""
+        if self.base_dir == "/flash":
+            return
         try:
             os.makedirs(self.base_dir, exist_ok=True)
         except Exception:
@@ -46,13 +63,22 @@ class _LocalMediaBackend:
 
     def write_bytes(self, path, data):
         raw = data.encode("utf-8") if isinstance(data, str) else data
-        with open(self._p(path), "wb") as f:
+        dst = self._p(path)
+        tmp = dst + ".tmp"
+        with open(tmp, "wb") as f:
             f.write(raw)
-        if hasattr(os, "sync"):
+            if hasattr(f, "flush"):
+                f.flush()
+        _flush_flash()
+        try:
+            os.rename(tmp, dst)
+        except OSError:
             try:
-                os.sync()
+                os.remove(dst)
             except Exception:
                 pass
+            os.rename(tmp, dst)
+        _flush_flash()
 
     def remove(self, path):
         try:
@@ -132,6 +158,8 @@ class _QuectelMediaBackend:
                     break
                 buf.extend(c)
                 rem -= len(c)
+            if rem:
+                raise OSError("short_media_read")
             return bytes(buf)
         except Exception:
             return None
@@ -150,8 +178,10 @@ class _QuectelMediaBackend:
             off = 0
             n = len(raw)
             while off < n:
-                f.write(raw[off : off + 2048])
-                off += 2048
+                chunk = raw[off : off + 2048]
+                if f.write(chunk) != len(chunk):
+                    raise OSError("short_media_write")
+                off += len(chunk)
         finally:
             f.close()
 
@@ -169,12 +199,27 @@ def inspect_wav_header(hdr_bytes, total_size=0):
         return {"valid": False, "sample_rate": 8000, "channels": 1, "bits": 16, "duration_s": 0.0}
     try:
         audio_fmt, channels, sample_rate, byte_rate, block_align, bits = struct.unpack("<HHIIHH", hdr_bytes[20:36])
-        data_bytes = max(0, int(total_size) - 44) if total_size > 44 else 0
-        if byte_rate <= 0:
-            byte_rate = max(1, sample_rate * channels * (bits // 8))
-        dur = round(float(data_bytes) / float(byte_rate), 2) if data_bytes > 0 else 0.0
+        riff_size = struct.unpack("<I", hdr_bytes[4:8])[0] + 8
+        if hdr_bytes[12:16] != b"fmt " or riff_size < 44 or (total_size and riff_size != total_size):
+            return {"valid": False}
+        fmt_size = struct.unpack("<I", hdr_bytes[16:20])[0]
+        if fmt_size < 16:
+            return {"valid": False}
+        # Skip padded RIFF metadata (e.g. LIST or JUNK). Never assume that
+        # bytes following the fmt chunk are playable PCM.
+        pos = 20 + fmt_size + (fmt_size % 2)
+        while pos + 8 <= min(riff_size, len(hdr_bytes)):
+            chunk_size = struct.unpack("<I", hdr_bytes[pos + 4 : pos + 8])[0]
+            if hdr_bytes[pos : pos + 4] == b"data":
+                if not chunk_size or chunk_size > riff_size - pos - 8 or chunk_size % 2:
+                    return {"valid": False}
+                break
+            pos += 8 + chunk_size + (chunk_size % 2)
+        else:
+            return {"valid": False}
+        dur = round(float(chunk_size) / float(byte_rate), 2)
         return {
-            "valid": audio_fmt == 1 and sample_rate > 0,
+            "valid": (audio_fmt, channels, sample_rate, byte_rate, block_align, bits) == (1, 1, 8000, 16000, 2, 16),
             "sample_rate": sample_rate,
             "channels": channels,
             "bits": bits,
@@ -214,22 +259,45 @@ class GeoPetStorage:
         else:
             try:
                 from quectel import File
-                self._media = _QuectelMediaBackend(File)
-            except Exception:
-                self._media = _LocalMediaBackend(flash_dir)
 
+                self._media = _QuectelMediaBackend(File)
+            except ImportError:
+                if flash_dir == "/flash":
+                    raise RuntimeError("no external media backend")
+                self._media = _LocalMediaBackend(flash_dir)
         self.media_name = self._media.media_name
         self.prefix = self._media.prefix
         self.rec_wav_path = self.prefix + "gp_rec.wav"
         self.play_wav_path = self.prefix + "gp_p0.wav"
         self._play_slot = 0
+        self._media_fallback = False
+        self._last_state_json = ""
+        self._last_loc_saved = None
+
+    def cleanup_play_slots(self, keep_path=None):
+        for idx in range(4):
+            p = self.prefix + "gp_p%d.wav" % idx
+            if p != keep_path:
+                self.remove_media(p)
 
     def next_play_wav_path(self):
-        old = self.play_wav_path
         self._play_slot = (self._play_slot + 1) % 4
-        self.play_wav_path = self.prefix + ("gp_p%d.wav" % self._play_slot)
-        self.remove_media(old)
+        target = self.prefix + "gp_p%d.wav" % self._play_slot
+        # Preserve the last complete slot until the new transfer succeeds.
+        self.remove_media(target)
+        self.play_wav_path = target
         return self.play_wav_path
+
+    def prepare_download(self, path, size):
+        if size <= 44 or size > 256 * 1024:
+            raise OSError("audio_size_out_of_range")
+        available = self.media_free_bytes()
+        if 0 <= available < size + 8192:
+            if path == self.play_wav_path:
+                self.cleanup_play_slots(keep_path=path)
+                available = self.media_free_bytes()
+            if available < size + 8192:
+                raise OSError("media_full")
 
     def media_free_bytes(self):
         return self._media.free_bytes()
@@ -247,19 +315,21 @@ class GeoPetStorage:
         sz = self._media.file_size(path)
         if sz <= 44:
             return {"valid": False, "size": max(0, sz), "duration_s": 0.0, "sample_rate": 8000}
-        hdr = self._media.read_bytes(path, 64)
+        hdr = self._media.read_bytes(path, 256)
         info = inspect_wav_header(hdr, sz)
         info["size"] = sz
         return info
 
     def _read_json(self, name, default=None):
-        raw = self._flash.read_bytes(name)
-        if not raw:
-            return default
-        try:
-            return json.loads(raw.decode("utf-8"))
-        except Exception:
-            return default
+        for cand in (name, name + ".tmp"):
+            raw = self._flash.read_bytes(cand)
+            if not raw:
+                continue
+            try:
+                return json.loads(raw.decode("utf-8"))
+            except Exception:
+                continue
+        return default
 
     def _write_json(self, name, obj):
         try:
@@ -268,24 +338,124 @@ class GeoPetStorage:
         except Exception:
             return False
 
+    def _valid_media_json(self, name, value):
+        if not isinstance(value, dict):
+            return False
+        try:
+            if name == "gp_state.json":
+                for key in ("xp", "mood", "hunger", "energy", "total_steps", "daily_steps",
+                            "visits_sent", "visits_received", "intimacy", "streetpass_count", "step_day"):
+                    if key in value and (type(value[key]) is not int or value[key] < 0):
+                        return False
+                if "xp" not in value and "total_steps" not in value:
+                    return False
+                cities = value.get("unlocked_cities", [])
+                if not isinstance(cities, list) or any(not isinstance(c, str) for c in cities):
+                    return False
+                if not isinstance(value.get("current_city", "SH"), str):
+                    return False
+                if not isinstance(value.get("snacks", {}), dict):
+                    return False
+                for count in value.get("snacks", {}).values():
+                    int(count)
+                if not isinstance(value.get("streetpass_peers", []), list):
+                    return False
+                for peer in value.get("streetpass_peers", []):
+                    if not isinstance(peer, dict):
+                        return False
+                    int(peer.get("rssi", 0))
+                return bool(value)
+            if name == "gp_loc.json":
+                lat, lon = float(value["lat"]), float(value["lon"])
+                int(value.get("ts", 0))
+                return -90 <= lat <= 90 and -180 <= lon <= 180 and (abs(lat) >= 0.001 or abs(lon) >= 0.001)
+        except (ValueError, TypeError, KeyError, OverflowError):
+            return False
+        return True
+
+    def _read_media_json(self, name, default=None):
+        self._media_fallback = False
+        for suffix in ("", ".bak"):
+            raw = self._media.read_bytes(self.prefix + name + suffix, 12289)
+            if raw:
+                try:
+                    obj = json.loads(raw.decode("utf-8"))
+                    if self._valid_media_json(name, obj):
+                        self._media_fallback = bool(suffix)
+                        return obj
+                except ValueError:
+                    pass
+        return default
+
+    def _write_media_json(self, name, obj, encoded=None):
+        # EC200U File has no rename. Keep a verified previous generation before
+        # replacing the primary, and never rotate a broken primary over the backup.
+        path = self.prefix + name
+        try:
+            data = (encoded if encoded is not None else json.dumps(obj)).encode("utf-8")
+            if len(data) > 12288 or not self._valid_media_json(name, obj):
+                return False
+            old = self._media.read_bytes(path, 12289)
+            if old == data:
+                return True
+            if old:
+                try:
+                    valid = self._valid_media_json(name, json.loads(old.decode("utf-8")))
+                except ValueError:
+                    valid = False
+                if valid:
+                    self._media.write_bytes(path + ".bak", old)
+                    if self._media.read_bytes(path + ".bak") != old:
+                        return False
+            elif old is None and self._media.file_size(path) >= 0:
+                return False
+            old = None
+            self._media.write_bytes(path, data)
+            return self._media.read_bytes(path) == data
+        except Exception:
+            return False
+
     def load_config(self):
         d = self._read_json("gp_config.json", {})
         return d if isinstance(d, dict) else {}
 
+    def load_thresholds(self):
+        d = self._read_media_json("gp_thresholds.json", None)
+        if not isinstance(d, dict):
+            d = self._read_json("gp_thresholds.json", {})
+        return d if isinstance(d, dict) else {}
+
+    def save_thresholds(self, th):
+        return self._write_media_json("gp_thresholds.json", th)
+
+    def load_credentials(self):
+        d = self._read_json("gp_secrets.json", {})
+        return d if isinstance(d, dict) else {}
+
     def save_config(self, cfg):
+        if self._flash.base_dir == "/flash":
+            return False
         return self._write_json("gp_config.json", cfg)
 
     def load_pet_state(self):
         base = default_pet_save()
-        d = self._read_json("gp_state.json", None)
-        if isinstance(d, dict):
+        d = self._read_media_json("gp_state.json", None)
+        if not isinstance(d, dict):
+            d = self._read_json("gp_state.json", None)
+        if self._valid_media_json("gp_state.json", d):
             base.update(d)
+        visits = base.get("recent_visits")
+        base["recent_visits"] = [v for v in visits[:16] if isinstance(v, str) and len(v) <= 64] if isinstance(visits, list) else []
         if not isinstance(base.get("unlocked_cities"), list):
             base["unlocked_cities"] = ["SH"]
         if not isinstance(base.get("snacks"), dict):
             base["snacks"] = {"生煎小鱼干": 2}
         if not isinstance(base.get("streetpass_peers"), list):
             base["streetpass_peers"] = []
+        try:
+            self._last_state_json = "" if self._media_fallback else json.dumps(base)
+        except Exception:
+            self._last_state_json = ""
         return base
 
     def save_pet_state(self, state):
@@ -297,6 +467,7 @@ class GeoPetStorage:
             "xp": int(state.get("xp", 0)),
             "total_steps": int(state.get("total_steps", 0)),
             "daily_steps": int(state.get("daily_steps", 0)),
+            "step_day": int(state.get("step_day", 0)),
             "current_city": str(state.get("current_city", "SH")),
             "unlocked_cities": list(state.get("unlocked_cities", ["SH"]))[:12],
             "snacks": dict(state.get("snacks", {})),
@@ -304,13 +475,41 @@ class GeoPetStorage:
             "streetpass_peers": list(state.get("streetpass_peers", []))[:12],
             "visits_sent": int(state.get("visits_sent", 0)),
             "visits_received": int(state.get("visits_received", 0)),
+            "recent_visits": list(state.get("recent_visits", []))[:16],
             "last_speech": str(state.get("last_speech", ""))[:96],
         }
-        return self._write_json("gp_state.json", compact)
+        encoded = json.dumps(compact)
+        if encoded == self._last_state_json:
+            return True
+        if self._write_media_json("gp_state.json", compact, encoded):
+            self._last_state_json = encoded
+            return True
+        return False
 
     def load_last_location(self):
-        d = self._read_json("gp_loc.json", None)
-        return d if isinstance(d, dict) else None
+        d = self._read_media_json("gp_loc.json", None)
+        if not isinstance(d, dict):
+            d = self._read_json("gp_loc.json", None)
+        if self._valid_media_json("gp_loc.json", d):
+            if not self._media_fallback:
+                self._last_loc_saved = (d["lat"], d["lon"], int(d.get("ts", 0) or 0))
+            return d
+        return None
 
     def save_last_location(self, loc):
-        return self._write_json("gp_loc.json", loc)
+        if not isinstance(loc, dict):
+            return False
+        lat = loc.get("lat")
+        lon = loc.get("lon")
+        ts = int(loc.get("ts", 0) or 0)
+        if self._last_loc_saved is not None and lat is not None and (lon is not None):
+            (old_lat, old_lon, old_ts) = self._last_loc_saved
+            if old_lat is not None and old_lon is not None:
+                import gp_geo
+
+                if 0 <= ts - old_ts < 300 and gp_geo.haversine_km(lat, lon, old_lat, old_lon) < 0.15:
+                    return True
+        if self._write_media_json("gp_loc.json", loc):
+            self._last_loc_saved = (lat, lon, ts)
+            return True
+        return False

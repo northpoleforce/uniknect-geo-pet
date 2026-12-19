@@ -1,6 +1,6 @@
 # gp_config.py - 现世拓麻歌子全局状态常量、硬件引脚映射与参数边界校验
 
-FW_VERSION = "1.0.0"
+FW_VERSION = "1.1.1"
 
 # 宠物物理联动主状态
 STATE_AWAKE = "AWAKE"
@@ -46,35 +46,35 @@ DEFAULT_CONFIG = {
     "pet_name": "糯米团",
     "pet_ascii_name": "Mochi",
     "owner_name": "UniKnect掌机主",
-    "home_lat": 31.204620,
-    "home_lon": 121.587610,
-    # 默认配置（公网云端可通过烧录参数或本地配置覆盖）
+    "home_lat": 31.20462,
+    "home_lon": 121.58761,
     "cloud_host": "203-0-113-10.sslip.io",
     "cloud_port": 443,
     "cloud_tls": True,
     "cloud_base_path": "/pet",
-    "ca_cert_path": "/flash/isrg_root_x1.pem",
+    "ca_cert_path": "/flash/gp_ca.pem",
     "mqtt_broker": "203.0.113.10",
-    "mqtt_port": 1883,
-    "mqtt_backup_broker": "broker.emqx.io",
-    "mqtt_backup_port": 1883,
+    "mqtt_port": 8883,
+    "mqtt_tls": True,
+    "mqtt_audio": False,
+    "mqtt_backup_broker": "",
+    "mqtt_backup_port": 8883,
     "mqtt_topic_prefix": "uniknect/geo_pet",
-    # 物理传感器反向驱动阈值
     "hot_temp_c": 29.5,
     "cold_temp_c": 15.0,
     "humid_pct_hi": 78.0,
     "dark_sleep_v": 2.35,
-    "bright_wake_v": 1.45,
+    "bright_wake_v": 1.85,
     "step_delta_g": 0.22,
     "shake_delta_g": 0.72,
     "dizzy_delta_g": 1.85,
-    # 音频、定位与蓝牙擦肩参数
     "speaker_volume": 4,
     "tts_speed": 52,
     "tts_volume": 70,
     "tts_cooldown_s": 35,
     "record_max_s": 6.0,
     "enable_lcd": True,
+    "enable_joystick": "auto",
     "enable_gnss": True,
     "enable_ble": True,
     "ble_scan_interval_s": 14,
@@ -83,10 +83,30 @@ DEFAULT_CONFIG = {
 }
 
 
+REMOTE_UPDATABLE_KEYS = (
+    "hot_temp_c",
+    "cold_temp_c",
+    "humid_pct_hi",
+    "dark_sleep_v",
+    "bright_wake_v",
+    "step_delta_g",
+    "shake_delta_g",
+    "dizzy_delta_g",
+    "speaker_volume",
+    "tts_speed",
+    "tts_volume",
+    "tts_cooldown_s",
+    "record_max_s",
+    "telemetry_interval_s",
+)
+
+
 def _clamp_float(val, lo, hi, default, digits=2):
     try:
         v = float(val)
     except Exception:
+        return default
+    if v != v:
         return default
     if v < lo:
         v = lo
@@ -111,7 +131,6 @@ def sanitize_config(raw):
     cfg = dict(DEFAULT_CONFIG)
     if not isinstance(raw, dict):
         return cfg
-
     for key in (
         "device_id",
         "pet_name",
@@ -125,39 +144,65 @@ def sanitize_config(raw):
             s = str(raw[key]).strip()
             if s:
                 cfg[key] = s[:64]
-
     for key in ("cloud_base_path", "mqtt_broker", "mqtt_backup_broker"):
         if key in raw and raw[key] is not None:
             cfg[key] = str(raw[key]).strip()[:64]
-
     cfg["home_lat"] = _clamp_float(raw.get("home_lat", cfg["home_lat"]), -90.0, 90.0, cfg["home_lat"], digits=6)
     cfg["home_lon"] = _clamp_float(raw.get("home_lon", cfg["home_lon"]), -180.0, 180.0, cfg["home_lon"], digits=6)
     cfg["cloud_port"] = _clamp_int(raw.get("cloud_port", cfg["cloud_port"]), 1, 65535, cfg["cloud_port"])
     cfg["mqtt_port"] = _clamp_int(raw.get("mqtt_port", cfg["mqtt_port"]), 1, 65535, cfg["mqtt_port"])
-    cfg["mqtt_backup_port"] = _clamp_int(raw.get("mqtt_backup_port", cfg["mqtt_backup_port"]), 1, 65535, cfg["mqtt_backup_port"])
-
+    cfg["mqtt_backup_port"] = _clamp_int(
+        raw.get("mqtt_backup_port", cfg["mqtt_backup_port"]), 1, 65535, cfg["mqtt_backup_port"]
+    )
     cfg["hot_temp_c"] = _clamp_float(raw.get("hot_temp_c", cfg["hot_temp_c"]), 20.0, 45.0, cfg["hot_temp_c"], digits=1)
-    cfg["cold_temp_c"] = _clamp_float(raw.get("cold_temp_c", cfg["cold_temp_c"]), -5.0, 22.0, cfg["cold_temp_c"], digits=1)
-    cfg["humid_pct_hi"] = _clamp_float(raw.get("humid_pct_hi", cfg["humid_pct_hi"]), 55.0, 98.0, cfg["humid_pct_hi"], digits=1)
-    cfg["dark_sleep_v"] = _clamp_float(raw.get("dark_sleep_v", cfg["dark_sleep_v"]), 1.60, 3.20, cfg["dark_sleep_v"], digits=2)
-    cfg["bright_wake_v"] = _clamp_float(raw.get("bright_wake_v", cfg["bright_wake_v"]), 0.40, 2.30, cfg["bright_wake_v"], digits=2)
-    cfg["step_delta_g"] = _clamp_float(raw.get("step_delta_g", cfg["step_delta_g"]), 0.10, 0.80, cfg["step_delta_g"], digits=2)
-    cfg["shake_delta_g"] = _clamp_float(raw.get("shake_delta_g", cfg["shake_delta_g"]), 0.40, 1.60, cfg["shake_delta_g"], digits=2)
-    cfg["dizzy_delta_g"] = _clamp_float(raw.get("dizzy_delta_g", cfg["dizzy_delta_g"]), 1.20, 3.50, cfg["dizzy_delta_g"], digits=2)
-
+    cfg["cold_temp_c"] = _clamp_float(
+        raw.get("cold_temp_c", cfg["cold_temp_c"]), -5.0, 22.0, cfg["cold_temp_c"], digits=1
+    )
+    cfg["humid_pct_hi"] = _clamp_float(
+        raw.get("humid_pct_hi", cfg["humid_pct_hi"]), 55.0, 98.0, cfg["humid_pct_hi"], digits=1
+    )
+    cfg["dark_sleep_v"] = _clamp_float(
+        raw.get("dark_sleep_v", cfg["dark_sleep_v"]), 1.6, 3.2, cfg["dark_sleep_v"], digits=2
+    )
+    cfg["bright_wake_v"] = _clamp_float(
+        raw.get("bright_wake_v", cfg["bright_wake_v"]), 0.4, 2.6, cfg["bright_wake_v"], digits=2
+    )
+    if cfg["bright_wake_v"] > cfg["dark_sleep_v"] - 0.15:
+        cfg["bright_wake_v"] = round(max(0.4, cfg["dark_sleep_v"] - 0.15), 2)
+    cfg["step_delta_g"] = _clamp_float(
+        raw.get("step_delta_g", cfg["step_delta_g"]), 0.1, 0.8, cfg["step_delta_g"], digits=2
+    )
+    cfg["shake_delta_g"] = _clamp_float(
+        raw.get("shake_delta_g", cfg["shake_delta_g"]), 0.4, 1.6, cfg["shake_delta_g"], digits=2
+    )
+    cfg["dizzy_delta_g"] = _clamp_float(
+        raw.get("dizzy_delta_g", cfg["dizzy_delta_g"]), 1.2, 3.5, cfg["dizzy_delta_g"], digits=2
+    )
     cfg["speaker_volume"] = _clamp_int(raw.get("speaker_volume", cfg["speaker_volume"]), 1, 5, cfg["speaker_volume"])
     cfg["tts_speed"] = _clamp_int(raw.get("tts_speed", cfg["tts_speed"]), 20, 90, cfg["tts_speed"])
     cfg["tts_volume"] = _clamp_int(raw.get("tts_volume", cfg["tts_volume"]), 10, 100, cfg["tts_volume"])
     cfg["tts_cooldown_s"] = _clamp_int(raw.get("tts_cooldown_s", cfg["tts_cooldown_s"]), 5, 300, cfg["tts_cooldown_s"])
-    cfg["record_max_s"] = _clamp_float(raw.get("record_max_s", cfg["record_max_s"]), 2.0, 12.0, cfg["record_max_s"], digits=1)
-    cfg["ble_scan_interval_s"] = _clamp_int(raw.get("ble_scan_interval_s", cfg["ble_scan_interval_s"]), 5, 120, cfg["ble_scan_interval_s"])
-    cfg["telemetry_interval_s"] = _clamp_int(raw.get("telemetry_interval_s", cfg["telemetry_interval_s"]), 3, 60, cfg["telemetry_interval_s"])
-    cfg["save_interval_s"] = _clamp_int(raw.get("save_interval_s", cfg["save_interval_s"]), 10, 300, cfg["save_interval_s"])
-
-    for bkey in ("cloud_tls", "enable_lcd", "enable_gnss", "enable_ble"):
+    cfg["record_max_s"] = _clamp_float(
+        raw.get("record_max_s", cfg["record_max_s"]), 2.0, 12.0, cfg["record_max_s"], digits=1
+    )
+    cfg["ble_scan_interval_s"] = _clamp_int(
+        raw.get("ble_scan_interval_s", cfg["ble_scan_interval_s"]), 5, 120, cfg["ble_scan_interval_s"]
+    )
+    cfg["telemetry_interval_s"] = _clamp_int(
+        raw.get("telemetry_interval_s", cfg["telemetry_interval_s"]), 3, 60, cfg["telemetry_interval_s"]
+    )
+    cfg["save_interval_s"] = _clamp_int(
+        raw.get("save_interval_s", cfg["save_interval_s"]), 10, 300, cfg["save_interval_s"]
+    )
+    for bkey in ("cloud_tls", "mqtt_tls", "mqtt_audio", "enable_lcd", "enable_gnss", "enable_ble"):
         if bkey in raw:
             cfg[bkey] = bool(raw[bkey])
-
+    if "enable_joystick" in raw:
+        jv = raw["enable_joystick"]
+        if isinstance(jv, str) and jv.strip().lower() == "auto":
+            cfg["enable_joystick"] = "auto"
+        else:
+            cfg["enable_joystick"] = bool(jv)
     return cfg
 
 

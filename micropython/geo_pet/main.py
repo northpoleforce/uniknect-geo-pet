@@ -4,12 +4,15 @@ import gc
 import sys
 import time
 
-_SAFE = False
-try:
-    import boot
-    _SAFE = bool(getattr(boot, "SAFE_MODE", False))
-except Exception:
-    _SAFE = False
+# STM32 executes boot.py and main.py in the same globals. Do not re-run the
+# button probe (or OTA setup) after a user has released a long press.
+_SAFE = bool(globals().get("SAFE_MODE", False))
+if "SAFE_MODE" not in globals():
+    try:
+        import boot
+        _SAFE = bool(getattr(boot, "SAFE_MODE", False))
+    except ImportError:
+        pass
 
 if _SAFE:
     print("[MAIN] SAFE_MODE active, exiting to REPL")

@@ -98,17 +98,26 @@ def sanitize_filename_token(token, fallback="postcard"):
     return cleaned[:48] or fallback
 
 
-def _extract_pcm_samples_mono(wav_bytes):
-    """读取任意标准 PCM WAV，返回 (sample_rate, mono_float_samples[-1..1])。"""
-    bio = io.BytesIO(wav_bytes)
-    with wave.open(bio, "rb") as wf:
-        ch = wf.getnchannels()
-        sw = wf.getsampwidth()
-        sr = wf.getframerate()
-        nframes = wf.getnframes()
-        raw = wf.readframes(nframes)
-    if sr <= 0 or ch <= 0 or nframes <= 0:
-        raise ValueError("empty_wav_frames")
+def _read_pcm(wav_bytes):
+    """Read a complete PCM frame sequence, rejecting short or misaligned data."""
+    if (not wav_bytes or len(wav_bytes) < 44 or wav_bytes[:4] != b"RIFF" or wav_bytes[8:12] != b"WAVE"
+            or struct.unpack_from("<I", wav_bytes, 4)[0] != len(wav_bytes) - 8):
+        raise ValueError("invalid_wav_header")
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            ch, sw, sr, nframes = wf.getparams()[:4]
+            if sr <= 0 or ch <= 0 or nframes <= 0:
+                raise ValueError("empty_wav_frames")
+            # wave rounds nframes down. Ask for an extra frame to detect a dangling byte.
+            raw = wf.readframes(nframes + 1)
+    except (wave.Error, EOFError, struct.error) as exc:
+        raise ValueError("invalid_wav") from exc
+    if len(raw) != nframes * ch * sw:
+        raise ValueError("truncated_wav")
+    return sr, ch, sw, raw
+
+
+def _pcm_samples_mono(sr, ch, sw, raw):
     if sw == 2:
         total = len(raw) // 2
         ints = struct.unpack("<" + str(total) + "h", raw[: total * 2])
@@ -153,20 +162,22 @@ def _resample_linear(samples, src_sr, dst_sr=8000):
     return out
 
 
-def _encode_wav_8k_mono(samples, sr=8000):
+def _wrap_pcm16(raw, sr=8000):
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sr)
-        clipped = [max(-32767, min(32767, int(round(x * 32767.0)))) for x in samples]
-        wf.writeframes(struct.pack("<" + str(len(clipped)) + "h", *clipped))
+        wf.setparams((1, 2, sr, 0, "NONE", ""))
+        wf.writeframes(raw)
     return buf.getvalue()
+
+
+def _encode_wav_8k_mono(samples, sr=8000):
+    clipped = [max(-32768, min(32767, int(round(x * 32768.0)))) for x in samples]
+    return _wrap_pcm16(struct.pack("<" + str(len(clipped)) + "h", *clipped), sr)
 
 
 def extract_waveform_bars(wav_bytes, num_bars=32):
     try:
-        sr, mono = _extract_pcm_samples_mono(wav_bytes)
+        _, mono = _pcm_samples_mono(*_read_pcm(wav_bytes))
     except Exception:
         return [18] * num_bars
     if not mono:
@@ -188,26 +199,20 @@ def extract_waveform_bars(wav_bytes, num_bars=32):
 
 def normalize_wav_to_8k_mono(wav_bytes, max_duration_s=15.0):
     """规范化任意 PCM WAV 为 EC200U 原生可播的 8kHz / 16-bit / Mono WAV，并提取波形与时长。"""
-    if not wav_bytes or len(wav_bytes) < 44 or wav_bytes[:4] != b"RIFF":
-        raise ValueError("invalid_wav_header")
-    sr, mono = _extract_pcm_samples_mono(wav_bytes)
-    mono_8k = _resample_linear(mono, sr, 8000)
-    max_samples = int(max_duration_s * 8000)
-    if len(mono_8k) > max_samples:
-        mono_8k = mono_8k[:max_samples]
-    if len(mono_8k) < 400:
+    sr, ch, sw, pcm = _read_pcm(wav_bytes)
+    pcm = pcm[:int(sr * max_duration_s) * ch * sw]
+    # Always write a canonical 44-byte header. In particular, long LIST/JUNK
+    # chunks would push the data header past the MCU's small read buffer.
+    if (sr, ch, sw) == (8000, 1, 2):
+        out_bytes = _wrap_pcm16(pcm)
+    else:
+        _, mono = _pcm_samples_mono(sr, ch, sw, pcm)
+        mono_8k = _resample_linear(mono, sr, 8000)[:int(max_duration_s * 8000)]
+        out_bytes = _encode_wav_8k_mono(mono_8k)
+    frames = (len(out_bytes) - 44) // 2
+    if frames < 400:
         raise ValueError("wav_too_short")
-    # 若已经是 8kHz 16-bit mono 且不超长，直接保留原始字节，确保零失真
-    bio = io.BytesIO(wav_bytes)
-    keep_raw = False
-    try:
-        with wave.open(bio, "rb") as wf:
-            if wf.getnchannels() == 1 and wf.getsampwidth() == 2 and wf.getframerate() == 8000 and wf.getnframes() <= max_samples:
-                keep_raw = True
-    except Exception:
-        keep_raw = False
-    out_bytes = wav_bytes if keep_raw else _encode_wav_8k_mono(mono_8k, 8000)
-    dur_s = round(len(mono_8k) / 8000.0, 2)
+    dur_s = round(frames / 8000.0, 2)
     bars = extract_waveform_bars(out_bytes, 32)
     return out_bytes, dur_s, bars
 
@@ -215,7 +220,7 @@ def normalize_wav_to_8k_mono(wav_bytes, max_duration_s=15.0):
 def synthesize_voice_postcard_wav(motif="palace", duration_s=3.6):
     """合成柔和悦耳的 8kHz/16-bit/Mono 跨城语音明信片风铃音频（零外部依赖，真机喇叭直接可播）。"""
     sr = 8000
-    n = max(8000, int(sr * float(duration_s)))
+    n = max(8000, min(15 * sr, int(sr * float(duration_s))))
     scales = {
         "palace": (523.25, 587.33, 659.25, 783.99, 880.0, 659.25),
         "bamboo": (440.0, 493.88, 587.33, 659.25, 783.99, 587.33),
@@ -245,6 +250,12 @@ def synthesize_voice_postcard_wav(motif="palace", duration_s=3.6):
     wav_bytes = _encode_wav_8k_mono(samples, sr=sr)
     bars = extract_waveform_bars(wav_bytes, 32)
     return wav_bytes, round(n / float(sr), 2), bars
+
+
+HARDWARE_FLAGS = (
+    "has_joystick", "ble_scanner_available", "has_lbs", "gnss_started",
+    "env_simulated", "mqtt_tls",
+)
 
 
 class GeoPetStore:
@@ -433,7 +444,20 @@ class GeoPetStore:
             );
             """
         )
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(pets)")}
+        if "hardware_json" not in columns:
+            self._conn.execute("ALTER TABLE pets ADD COLUMN hardware_json TEXT NOT NULL DEFAULT '{}'")
         self._conn.commit()
+
+    def touch_pet(self, device_id):
+        # Heartbeats are not complete sensor snapshots. Keep the last real
+        # measurements and don't add a synthetic history entry.
+        with self._lock:
+            self._conn.execute(
+                "UPDATE pets SET last_seen_ts=? WHERE device_id=? AND is_demo=0",
+                (int(time.time()), device_id),
+            )
+            self._conn.commit()
 
     def _row_to_pet(self, row):
         if row is None:
@@ -452,11 +476,22 @@ class GeoPetStore:
             ("unlocked_cities_json", "unlocked_cities", ["SH"]),
             ("snacks_json", "snacks", {}),
             ("thresholds_json", "thresholds", {}),
+            ("hardware_json", "hardware", {}),
         ):
             try:
                 d[dk] = json.loads(d.pop(jk, "") or json.dumps(default))
             except Exception:
                 d[dk] = default
+        hardware = d.pop("hardware")
+        for key in HARDWARE_FLAGS + ("location_age_s",):
+            d[key] = hardware.get(key) if isinstance(hardware, dict) else None
+        if d["is_demo"]:
+            # Older demo rows advertised a fictitious GNSS fix. Keep travel
+            # mode and never expose seeded sensor values as hardware data.
+            if d["loc_source"] != "virtual_travel":
+                d["loc_source"] = "home_fallback"
+            d.update(satellites=0, env_simulated=True, gnss_started=False, mqtt_tls=False)
+        d["ui_tab_name"] = gp_config.TAB_NAMES[d["ui_tab"] % len(gp_config.TAB_NAMES)]
         now = int(time.time())
         d["online"] = True if d["is_demo"] else ((now - int(d.get("last_seen_ts") or 0)) <= 90)
         return d
@@ -497,14 +532,16 @@ class GeoPetStore:
                 acc_mag = float(raw_acc)
             except Exception:
                 acc_mag = 1.0
+        hardware = {k: bool(payload[k]) for k in HARDWARE_FLAGS if isinstance(payload.get(k), (bool, int))}
+        if isinstance(payload.get("location_age_s"), int):
+            hardware["location_age_s"] = max(0, payload["location_age_s"])
         ble_adv = str(payload.get("ble_adv_hex") or "")
-        if not ble_adv:
+        if is_demo:
+            payload = dict(payload, level=lv, stage_code=st_code, stage_cn=st_cn)
+            stage_index = next(i for i, stage in enumerate(gp_config.EVO_STAGES) if stage[1] == st_code)
             ble_adv = gp_ble_pass.build_streetpass_adv_hex(
-                did,
-                payload.get("pet_ascii_name", "Mochi"),
-                int(payload.get("level", lv)),
-                payload.get("state", "AWAKE"),
-                cur_city["code"],
+                did, payload.get("pet_ascii_name", "Mochi"), lv,
+                payload.get("state", "AWAKE"), cur_city["code"], stage_index,
             )
 
         with self._lock:
@@ -521,9 +558,9 @@ class GeoPetStore:
                     ble_ready, ble_addr, ble_mode, ble_adv_hex,
                     net_online, mqtt_online, active_broker, ip_addr, rsrp, csq, sinr,
                     audio_available, lcd_available, media, media_free_bytes, mem_free_bytes,
-                    thresholds_json, fw_version, last_seen_ts, updated_at
+                    thresholds_json, fw_version, last_seen_ts, updated_at, hardware_json
                 ) VALUES (
-                    ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+                    ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
                 )
                 ON CONFLICT(device_id) DO UPDATE SET
                     pet_name=excluded.pet_name,
@@ -589,7 +626,8 @@ class GeoPetStore:
                     thresholds_json=excluded.thresholds_json,
                     fw_version=excluded.fw_version,
                     last_seen_ts=excluded.last_seen_ts,
-                    updated_at=excluded.updated_at
+                    updated_at=excluded.updated_at,
+                    hardware_json=excluded.hardware_json
                 """,
                 (
                     did,
@@ -637,26 +675,27 @@ class GeoPetStore:
                     glon,
                     str(payload.get("loc_source") or "home_fallback")[:24],
                     int(payload.get("satellites", 0)),
-                    1 if payload.get("ble_ready", True) else 0,
+                    1 if payload.get("ble_ready", is_demo) else 0,
                     str(payload.get("ble_addr") or "")[:32],
-                    str(payload.get("ble_mode") or "ADV_GATT_SERVER")[:24],
+                    str(payload.get("ble_mode") or "")[:24],
                     ble_adv[:80],
-                    1 if payload.get("net_online", True) else 0,
-                    1 if payload.get("mqtt_online", True) else 0,
+                    1 if payload.get("net_online", is_demo) else 0,
+                    1 if payload.get("mqtt_online", is_demo) else 0,
                     str(payload.get("active_broker") or "")[:64],
                     str(payload.get("ip_addr") or "")[:32],
                     payload.get("rsrp"),
                     payload.get("csq"),
                     payload.get("sinr"),
-                    1 if payload.get("audio_available", True) else 0,
-                    1 if payload.get("lcd_available", True) else 0,
+                    1 if payload.get("audio_available", is_demo) else 0,
+                    1 if payload.get("lcd_available", is_demo) else 0,
                     str(payload.get("media") or "UFS")[:16],
                     int(payload.get("media_free_bytes", 0)),
                     int(payload.get("mem_free_bytes", 0)),
                     json.dumps(thresholds, ensure_ascii=False),
-                    str(payload.get("fw_version") or gp_config.FW_VERSION)[:16],
+                    str(payload.get("fw_version") or "")[:16],
                     now,
                     now,
+                    json.dumps(hardware),
                 ),
             )
             for code in unlocked:
@@ -678,7 +717,7 @@ class GeoPetStore:
                             c["rarity"],
                             c["lat"],
                             c["lon"],
-                            str(payload.get("loc_source") or "gnss_live"),
+                            str(payload.get("loc_source") or "unknown"),
                             now,
                         ),
                     )
@@ -796,55 +835,62 @@ class GeoPetStore:
         gift = str(meta.get("gift_snack") or fc["snack"])[:32]
         msg = str(meta.get("message_text") or f"从{fc['name']}带着{gift}来跨城串门啦！")[:180]
 
-        if wav_bytes is not None and len(wav_bytes) >= 44:
+        if wav_bytes is not None:
             norm_wav, dur_s, bars = normalize_wav_to_8k_mono(wav_bytes)
         else:
             motif = str(meta.get("motif") or (from_friend["motif"] if from_friend else "palace"))
             norm_wav, dur_s, bars = synthesize_voice_postcard_wav(motif=motif, duration_s=float(meta.get("duration_s") or 3.6))
 
         audio_path = os.path.join(self.audio_dir, f"{vid}.wav")
-        with open(audio_path, "wb") as f:
-            f.write(norm_wav)
-
         now = int(time.time())
         with self._lock:
-            self._conn.execute(
-                """
-                INSERT OR REPLACE INTO visits (
-                    visit_id, from_pet_id, from_pet_name, to_pet_id, to_pet_name,
-                    from_city, from_city_name, to_city, to_city_name,
-                    message_text, gift_snack, temp_c, humi_pct, lat, lon,
-                    duration_s, audio_bytes, audio_path, waveform_json, play_count,
-                    status, is_demo, created_ts
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                (
-                    vid,
-                    from_id,
-                    from_name,
-                    to_id,
-                    to_name,
-                    fc["code"],
-                    str(meta.get("from_city_name") or fc["name"]),
-                    tc["code"],
-                    str(meta.get("to_city_name") or tc["name"]),
-                    msg,
-                    gift,
-                    round(float(meta.get("temp_c", 24.2)), 1),
-                    round(float(meta.get("humi_pct", 52.0)), 1),
-                    round(float(meta.get("lat", fc["lat"])), 6),
-                    round(float(meta.get("lon", fc["lon"])), 6),
-                    dur_s,
-                    len(norm_wav),
-                    audio_path,
-                    json.dumps(bars),
-                    0,
-                    str(meta.get("status") or "DELIVERED"),
-                    1 if is_demo else 0,
-                    now,
-                ),
-            )
-            self._conn.commit()
+            created = False
+            try:
+                with self._conn:
+                    self._conn.execute(
+                        """
+                        INSERT INTO visits (
+                            visit_id, from_pet_id, from_pet_name, to_pet_id, to_pet_name,
+                            from_city, from_city_name, to_city, to_city_name,
+                            message_text, gift_snack, temp_c, humi_pct, lat, lon,
+                            duration_s, audio_bytes, audio_path, waveform_json, play_count,
+                            status, is_demo, created_ts
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        """,
+                        (
+                            vid,
+                            from_id,
+                            from_name,
+                            to_id,
+                            to_name,
+                            fc["code"],
+                            str(meta.get("from_city_name") or fc["name"]),
+                            tc["code"],
+                            str(meta.get("to_city_name") or tc["name"]),
+                            msg,
+                            gift,
+                            round(float(meta.get("temp_c", 24.2)), 1),
+                            round(float(meta.get("humi_pct", 52.0)), 1),
+                            round(float(meta.get("lat", fc["lat"])), 6),
+                            round(float(meta.get("lon", fc["lon"])), 6),
+                            dur_s,
+                            len(norm_wav),
+                            audio_path,
+                            json.dumps(bars),
+                            0,
+                            str(meta.get("status") or "DELIVERED"),
+                            1 if is_demo else 0,
+                            now,
+                        ),
+                    )
+                    with open(audio_path, "xb") as f:
+                        created = True
+                        if f.write(norm_wav) != len(norm_wav):
+                            raise OSError("short audio write")
+            except Exception:
+                if created:
+                    os.remove(audio_path)
+                raise
         return self.get_visit(vid)
 
     def _row_to_visit(self, row):
@@ -951,11 +997,17 @@ class GeoPetStore:
             self._conn.commit()
         return rec
 
-    def list_streetpass_logs(self, limit=40):
+    def list_streetpass_logs(self, limit=40, device_id=None):
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM streetpass_logs ORDER BY created_ts DESC LIMIT ?", (int(limit),)
-            ).fetchall()
+            if device_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM streetpass_logs WHERE device_id=? ORDER BY created_ts DESC LIMIT ?",
+                    (device_id, int(limit)),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM streetpass_logs ORDER BY created_ts DESC LIMIT ?", (int(limit),)
+                ).fetchall()
             return [dict(r) for r in rows]
 
     def list_telemetry(self, device_id, limit=60):

@@ -59,33 +59,31 @@ def build_streetpass_adv_hex(device_id, pet_ascii_name, level, mood_state, city_
     构造严格 <= 31 字节的 BLE StreetPass 广播载荷（HEX 字符串）：
     - AD1 (3B): 02 01 06 (LE General Discoverable + BR/EDR Not Supported)
     - AD2 (<=14B): Complete Local Name "UKPET_<tag>" (最多 12 字节 ASCII)
-    - AD3 (10B): 09 FF 55 4B 01 <id_hi> <id_lo> <level> <mood_code> <city_idx> <stage_idx>
-    总计 3 + (2 + len(name)) + 10 <= 27 字节，完全满足 BLE 4.2 31 字节上限。
+    - AD3 (11B): 0A FF 55 4B 01 <id_hi> <id_lo> <level> <mood_code> <city_idx> <stage_idx>
+    总计 3 + (2 + len(name)) + 11 <= 28 字节，完全满足 BLE 4.2 31 字节上限。
     """
-    clean = "".join([c for c in str(pet_ascii_name or "PET").upper() if ("A" <= c <= "Z") or ("0" <= c <= "9")])
+    clean = "".join([c for c in str(pet_ascii_name or "PET").upper() if "A" <= c <= "Z" or "0" <= c <= "9"])
     if not clean:
         clean = "PET"
     local_name = ("UKPET_" + clean)[:12]
     name_hex = str_to_hex(local_name)
     ad1 = "020106"
     ad2 = "%02X09%s" % (1 + len(local_name), name_hex)
-
     sid = _short_id_u16(device_id)
     lv = max(1, min(99, int(level or 1)))
     mcode = int(MOOD_TO_CODE.get(str(mood_state or "AWAKE"), 1))
     city = gp_geo.get_city_by_code(city_code)
     cidx = int(city["index"]) if city else 1
-    sidx = max(0, min(9, int(stage_idx or 1)))
-
+    sidx = max(0, min(9, int(1 if stage_idx is None else stage_idx)))
     mfg_payload = "%s%04X%02X%02X%02X%02X" % (STREETPASS_MAGIC_HEX, sid, lv, mcode, cidx, sidx)
-    ad3 = "%02XFF%s" % (1 + (len(mfg_payload) // 2), mfg_payload)
+    ad3 = "%02XFF%s" % (1 + len(mfg_payload) // 2, mfg_payload)
     return ad1 + ad2 + ad3
 
 
 def parse_streetpass_adv_hex(adv_hex, fallback_name="", addr="", rssi=-65):
     """解析 BLE 原始广播帧（AD 结构），若命中 UKPET 擦肩帧则返回标准化好友名片字典，否则返回 None。"""
     s = str(adv_hex or "").strip().upper().replace(" ", "")
-    if len(s) < 6 or (len(s) % 2) != 0:
+    if len(s) < 6 or len(s) > 62 or len(s) % 2 != 0:
         return None
     try:
         raw = bytearray()
@@ -93,45 +91,37 @@ def parse_streetpass_adv_hex(adv_hex, fallback_name="", addr="", rssi=-65):
             raw.append(int(s[i : i + 2], 16))
     except Exception:
         return None
-
     idx = 0
     n = len(raw)
     found_name = str(fallback_name or "").strip()
     mfg = None
     while idx < n:
         ln = raw[idx]
-        if ln == 0 or (idx + 1 + ln) > n:
+        if ln == 0:
+            if any(raw[idx:]):
+                return None
             break
+        if idx + 1 + ln > n:
+            return None
         ad_type = raw[idx + 1]
         val = raw[idx + 2 : idx + 1 + ln]
-        if ad_type in (0x08, 0x09):
+        if ad_type in (8, 9):
             try:
                 found_name = bytes(val).decode("utf-8", "ignore").replace("\x00", "").strip()
             except Exception:
                 pass
-        elif ad_type == 0xFF and len(val) >= 9:
-            if val[0] == 0x55 and val[1] == 0x4B and val[2] == 0x01:
+        elif ad_type == 255 and len(val) == 9:
+            if val[0] == 85 and val[1] == 75 and (val[2] == 1):
                 mfg = val
         idx += 1 + ln
-
-    if mfg is None and not found_name.startswith("UKPET_"):
+    if mfg is None:
         return None
-
-    if mfg is not None:
-        sid = (mfg[3] << 8) | mfg[4]
-        level = int(mfg[5])
-        mood_code = int(mfg[6])
-        city_idx = int(mfg[7])
-        stage_idx = int(mfg[8])
-    else:
-        sid = _short_id_u16(addr or found_name)
-        level = 1
-        mood_code = 1
-        city_idx = 1
-        stage_idx = 1
-
-    city = gp_geo.get_city_by_index(city_idx) or gp_geo.get_city_by_code("SH")
-    peer_tag = found_name[6:] if found_name.startswith("UKPET_") else (found_name or ("PET_%04X" % sid))
+    sid = mfg[3] << 8 | mfg[4]
+    level, mood_code, city_idx, stage_idx = mfg[5:9]
+    city = gp_geo.get_city_by_index(city_idx)
+    if not city or not 1 <= level <= 99 or mood_code not in CODE_TO_MOOD or stage_idx > 9:
+        return None
+    peer_tag = found_name[6:] if found_name.startswith("UKPET_") else found_name or "PET_%04X" % sid
     return {
         "peer_id": "ble_%04x" % sid,
         "peer_name": peer_tag,
@@ -150,29 +140,33 @@ def parse_streetpass_adv_hex(adv_hex, fallback_name="", addr="", rssi=-65):
 
 def encode_gatt_card(device_id, pet_name, city_code, level, gift_name):
     return "PASS|%s|%s|%s|%d|%s" % (
-        str(device_id)[:18],
-        str(pet_name)[:16],
+        str(device_id).replace("|", "_")[:18],
+        str(pet_name).replace("|", " ")[:16],
         str(city_code)[:4],
-        int(level or 1),
-        str(gift_name)[:16],
+        min(99, max(1, int(level or 1))),
+        str(gift_name).replace("|", " ")[:16],
     )
 
 
 def parse_gatt_card(text, addr="", rssi=-58):
-    s = str(text or "").strip()
+    if isinstance(text, (bytes, bytearray)):
+        text = bytes(text).decode("utf-8", "ignore")
+    s = str(text or "").strip().rstrip("\x00")
     if s.startswith("504153537C") or s.startswith("504153537c"):
-        s = hex_to_str(s)
+        s = hex_to_str(s).rstrip("\x00")
     if not s.startswith("PASS|"):
         return None
     parts = s.split("|")
-    if len(parts) < 5:
+    if len(parts) not in (5, 6) or not parts[1].strip() or not parts[2].strip() or "\x00" in s:
         return None
-    city = gp_geo.get_city_by_code(parts[3]) or gp_geo.get_city_by_code("SH")
-    gift = parts[5] if len(parts) >= 6 and parts[5] else city["snack"]
+    city = gp_geo.get_city_by_code(parts[3])
     try:
         lv = int(parts[4])
-    except Exception:
-        lv = 1
+    except ValueError:
+        return None
+    if not city or not 1 <= lv <= 99:
+        return None
+    gift = parts[5][:16] if len(parts) == 6 and parts[5] else city["snack"]
     return {
         "peer_id": parts[1][:24] or "ble_peer",
         "peer_name": parts[2][:20] or "路过萌宠",
@@ -265,6 +259,7 @@ class StreetPassBLE:
             if not ble.init(self._on_server_evt):
                 self.mode_label = "INIT_FAIL"
                 return False
+            self._ble = ble
             ble.set_dataformat(ble.DATAFMT_STRING)
             dev_name = ("UKPET_" + str(self.cfg.get("pet_ascii_name", "MOCHI")).upper())[:12]
             ble.start(dev_name)
@@ -287,17 +282,14 @@ class StreetPassBLE:
             )
             ble.add_descriptor(0, 1, ble.PERM_READ | ble.PERM_WRITE, CCCD_UUID, "0000")
 
-            try:
-                ble.set_adv_data(self.adv_hex)
-            except Exception as e:
-                print("[BLE] set_adv_data warn:", e)
-            ble.advertise()
-            self._ble = ble
+            if ble.set_adv_data(self.adv_hex) is False or ble.advertise() is False:
+                raise OSError("ble_advertise_failed")
             self.server_ready = True
             self.mode_label = "DUAL_ADV_SCAN" if self.scanner_available else "ADV_GATT_SERVER"
             return True
         except Exception as e:
             print("[BLE] server start warn:", e)
+            self.stop()
             self.mode_label = "ERR"
             return False
 
@@ -320,31 +312,39 @@ class StreetPassBLE:
         )
         if new_adv == self.adv_hex and new_card == self._card_text:
             return
-        self.adv_hex = new_adv
-        self._card_text = new_card
         if self.server_ready and self._ble is not None:
             try:
-                self._ble.set_character_value(
+                if new_card != self._card_text and self._ble.set_character_value(
                     0, 0, self._ble.PERM_READ | self._ble.PERM_WRITE,
-                    STREETPASS_CHAR_CARD_UUID, 160, str_to_hex(self._card_text)
-                )
+                    STREETPASS_CHAR_CARD_UUID, 160, str_to_hex(new_card)
+                ) is False:
+                    return False
+                if self._ble.set_adv_data(new_adv) is False:
+                    return False
             except Exception:
-                pass
-            try:
-                self._ble.set_adv_data(self.adv_hex)
-            except Exception:
-                pass
+                return False
+        self.adv_hex = new_adv
+        self._card_text = new_card
+        return True
 
     def _enqueue_encounter(self, peer, cooldown_s=120):
         if not peer or not peer.get("peer_id"):
             return False
         pid = str(peer["peer_id"])
-        if pid == str(self.cfg.get("device_id", "")):
+        own = str(self.cfg.get("device_id", ""))
+        # A GATT card names the device, while its advertisement only has
+        # the 16-bit tag. Share one cooldown window for those two paths.
+        if not (len(pid) == 8 and pid.startswith("ble_")):
+            pid = "ble_%04x" % _short_id_u16(pid)
+        if peer["peer_id"] == own or pid == "ble_%04x" % _short_id_u16(own) or len(self._pending_encounters) >= 6:
             return False
-        now = gp_clock.unix_now()
-        last = self._seen_ts.get(pid, 0)
-        if cooldown_s > 0 and (now - last) < cooldown_s:
+        now = gp_clock.ticks_ms()
+        last = self._seen_ts.get(pid)
+        if last is not None and 0 <= gp_clock.ticks_diff(now, last) < cooldown_s * 1000:
             return False
+        if len(self._seen_ts) >= 24 and pid not in self._seen_ts:
+            oldest = max(self._seen_ts, key=lambda k: gp_clock.ticks_diff(now, self._seen_ts[k]))
+            del self._seen_ts[oldest]
         self._seen_ts[pid] = now
         self._pending_encounters.append(peer)
         return True
@@ -374,7 +374,7 @@ class StreetPassBLE:
                     self._enqueue_encounter(peer, cooldown_s=20)
                     if self.notify_enabled:
                         try:
-                            self._ble.notify(STREETPASS_CHAR_CARD_UUID, len(self._card_text), self._card_text)
+                            self._ble.notify(STREETPASS_CHAR_CARD_UUID, len(self._card_text.encode("utf-8")), self._card_text)
                         except Exception:
                             pass
 
@@ -412,7 +412,7 @@ class StreetPassBLE:
             if not cli.init(_scan_cb):
                 return 0
             cli.start()
-            cli.set_scan_params(cli.SCAN_PASSIVE, 0x100, 0x50, cli.SCAN_FILTER_ALL, cli.ADDR_PUBLIC)
+            cli.set_scan_params(cli.SCAN_PASSIVE, 256, 80, cli.SCAN_FILTER_ALL, cli.ADDR_PUBLIC)
             if hasattr(cli, "set_name_filter"):
                 cli.set_name_filter("")
             self.scan_active = True
