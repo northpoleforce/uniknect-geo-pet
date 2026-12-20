@@ -28,7 +28,14 @@ else:
     try:
         import gp_app
         gc.collect()
-        _app = gp_app.GeoPetApp()
+        while True:
+            try:
+                _app = gp_app.GeoPetApp()
+                break
+            except gp_app.gp_storage.MediaUnavailable:
+                print("[MAIN] Waiting for SD/UFS. Save unchanged.")
+                gc.collect()
+                time.sleep_ms(3000)
         gc.collect()
         _app.run_forever()
     except KeyboardInterrupt:

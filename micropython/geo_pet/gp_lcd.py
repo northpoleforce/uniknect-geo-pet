@@ -216,8 +216,9 @@ class GeoPetLCD:
         self._frame += 1
         tab = int(ui_ctx.get("tab", gp_config.TAB_PET))
         sel = int(ui_ctx.get("sel", 0))
+        local_only = ui_ctx.get("local_only", False)
         city = pet.get("current_city", "SH")
-        layout = (tab, sel, city, net_ok, ble_ok, state, pet.get("streetpass_count"),
+        layout = (tab, sel, city, net_ok, ble_ok, local_only, state, pet.get("streetpass_count"),
                   pet.get("visits_sent"), pet.get("visits_received"), len(pet.get("unlocked_cities", ())))
         if tab == gp_config.TAB_PET:
             layout += (env.get("temp_c"), env.get("humi_pct"), pet.get("daily_steps"), pet.get("level"),
@@ -238,7 +239,10 @@ class GeoPetLCD:
             elif not full:
                 return False
             elif tab == gp_config.TAB_CARE:
-                self._draw_menu(tab, "CARE MENU", ("Feed Snack", "Pet & Play", "TTS Banter", "Sync Cloud"), sel % 4, net_ok, ble_ok, city, "L/R Tab | OK")
+                action = "Cloud disabled" if local_only else "Sync Cloud"
+                self._draw_menu(tab, "CARE MENU", ("Feed Snack", "Pet & Play", "TTS Banter", action), sel % 4, net_ok, ble_ok, city, "L/R Tab | OK")
+            elif tab == gp_config.TAB_VISIT and local_only:
+                self._draw_menu(tab, "LOCAL MODE", ("Voice mail disabled", "Set device ID and", "cloud account first"), -1, net_ok, ble_ok, city, "L/R Change tab")
             elif tab == gp_config.TAB_VISIT:
                 self._draw_menu(tab, "4G VISIT", ("Visit Beijing", "Visit Chengdu", "Rec Voice Card", "Play Inbox"), sel % 4, net_ok, ble_ok, city, "S:%d R:%d" % (int(pet.get("visits_sent", 0)), int(pet.get("visits_received", 0))))
             elif tab == gp_config.TAB_DEX:

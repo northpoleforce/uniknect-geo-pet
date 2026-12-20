@@ -1,6 +1,6 @@
 # gp_config.py - 现世拓麻歌子全局状态常量、硬件引脚映射与参数边界校验
 
-FW_VERSION = "1.1.1"
+FW_VERSION = "1.1.2"
 
 # 宠物物理联动主状态
 STATE_AWAKE = "AWAKE"
@@ -125,6 +125,18 @@ def _clamp_int(val, lo, hi, default):
     if v > hi:
         return hi
     return v
+
+
+def local_identity():
+    """Stable, board-specific BLE identity while no device ID is provisioned."""
+    import machine
+    import uhashlib
+    import ubinascii
+
+    digest = uhashlib.sha256(b"GeoPet/local/" + machine.unique_id()).digest()
+    tag = ubinascii.hexlify(digest[:6]).decode()
+    return {"device_id": "local_" + tag, "pet_ascii_name": "P" + tag[:5].upper(),
+            "mqtt_broker": "", "mqtt_backup_broker": "", "mqtt_audio": False}
 
 
 def sanitize_config(raw):

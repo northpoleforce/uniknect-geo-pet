@@ -148,3 +148,27 @@ def test_silent_wav_checks_bytes_and_requires_end(tmp_path, monkeypatch, outcome
         with pytest.raises(RuntimeError, match="PLAY_END|readback"):
             silent_wav.silent_check(media, audio)
     assert not list((tmp_path / "m").iterdir())
+
+
+def test_multiboard_requires_explicit_port_before_reset(monkeypatch):
+    ports = ["/dev/cu.usbmodemA", "/dev/cu.usbmodemB"]
+    monkeypatch.setattr(deploy.glob, "glob", lambda p: ports if p.startswith("/dev/cu.") else [])
+    monkeypatch.setattr(deploy, "wait_for_port_free", lambda *a, **kw: pytest.fail("wrong board"))
+    monkeypatch.setattr(sys, "argv", ["deploy_geo_pet.py", "--verify-only"])
+    with pytest.raises(SystemExit) as error:
+        deploy.main()
+    assert error.value.code == 2
+
+    def selected(port, timeout):
+        assert port == ports[1]
+        raise RuntimeError("selected B")
+
+    monkeypatch.setattr(deploy, "wait_for_port_free", selected)
+    monkeypatch.setattr(sys, "argv", ["deploy_geo_pet.py", "--port", ports[1], "--verify-only"])
+    with pytest.raises(RuntimeError, match="selected B"):
+        deploy.main()
+
+
+def test_single_port_is_still_automatic(monkeypatch):
+    monkeypatch.setattr(deploy.glob, "glob", lambda p: ["/dev/ttyACM2"] if "ttyACM" in p else [])
+    assert deploy.find_default_port() == "/dev/ttyACM2"

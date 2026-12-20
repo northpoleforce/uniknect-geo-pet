@@ -10,6 +10,8 @@ CCCD_UUID = 0x2902
 
 # 厂商自定义广播 Magic：0x55 0x4B ("UK") + 版本 0x01
 STREETPASS_MAGIC_HEX = "554B01"
+STREETPASS_COOLDOWN_S = 120
+CARD_SIZE = 160
 
 MOOD_TO_CODE = {
     "AWAKE": 1,
@@ -47,9 +49,23 @@ def hex_to_str(hexstr):
         return s
 
 
+def _card_text_field(value, limit, sep=" "):
+    return str(value).replace("|", sep).replace("\x00", "").replace("\r", "").replace("\n", "").strip()[:limit]
+
+
+def _card_device_id(device_id):
+    return _card_text_field(device_id, 18, "_") or "pet"
+
+
+def _local_name(name):
+    clean = "".join(c for c in str(name or "").upper() if "A" <= c <= "Z" or "0" <= c <= "9")
+    return "UKPET_" + (clean[:6] or "PET")
+
+
 def _short_id_u16(device_id):
     h = 0x1357
-    for ch in str(device_id or "pet"):
+    # Hash the ID actually transmitted over GATT, including its length limit.
+    for ch in _card_device_id(device_id or "pet"):
         h = ((h * 33) ^ ord(ch)) & 0xFFFF
     return h
 
@@ -62,10 +78,7 @@ def build_streetpass_adv_hex(device_id, pet_ascii_name, level, mood_state, city_
     - AD3 (11B): 0A FF 55 4B 01 <id_hi> <id_lo> <level> <mood_code> <city_idx> <stage_idx>
     总计 3 + (2 + len(name)) + 11 <= 28 字节，完全满足 BLE 4.2 31 字节上限。
     """
-    clean = "".join([c for c in str(pet_ascii_name or "PET").upper() if "A" <= c <= "Z" or "0" <= c <= "9"])
-    if not clean:
-        clean = "PET"
-    local_name = ("UKPET_" + clean)[:12]
+    local_name = _local_name(pet_ascii_name)
     name_hex = str_to_hex(local_name)
     ad1 = "020106"
     ad2 = "%02X09%s" % (1 + len(local_name), name_hex)
@@ -139,13 +152,21 @@ def parse_streetpass_adv_hex(adv_hex, fallback_name="", addr="", rssi=-65):
 
 
 def encode_gatt_card(device_id, pet_name, city_code, level, gift_name):
-    return "PASS|%s|%s|%s|%d|%s" % (
-        str(device_id).replace("|", "_")[:18],
-        str(pet_name).replace("|", " ")[:16],
-        str(city_code)[:4],
-        min(99, max(1, int(level or 1))),
-        str(gift_name).replace("|", " ")[:16],
-    )
+    pid = _card_device_id(device_id)
+    name = _card_text_field(pet_name, 16) or "PET"
+    gift = _card_text_field(gift_name, 16) or "Gift"
+    city = _card_text_field(city_code, 4)
+    lv = min(99, max(1, int(level or 1)))
+    # Keep the ID intact for deduplication. Trim whole Unicode characters
+    # only on exceptionally long cards, never a partial UTF-8 sequence.
+    while True:
+        card = "PASS|%s|%s|%s|%d|%s" % (pid, name, city, lv, gift)
+        if len(card.encode("utf-8")) <= CARD_SIZE:
+            return card
+        if len(name) > len(gift):
+            name = name[:-1]
+        else:
+            gift = gift[:-1]
 
 
 def parse_gatt_card(text, addr="", rssi=-58):
@@ -154,7 +175,7 @@ def parse_gatt_card(text, addr="", rssi=-58):
     s = str(text or "").strip().rstrip("\x00")
     if s.startswith("504153537C") or s.startswith("504153537c"):
         s = hex_to_str(s).rstrip("\x00")
-    if not s.startswith("PASS|"):
+    if not s.startswith("PASS|") or len(s.encode("utf-8")) > CARD_SIZE or "\r" in s or "\n" in s:
         return None
     parts = s.split("|")
     if len(parts) not in (5, 6) or not parts[1].strip() or not parts[2].strip() or "\x00" in s:
@@ -209,8 +230,10 @@ class StreetPassBLE:
         self._seen_ts = {}
         self._pending_encounters = []
         self._card_text = ""
+        self._refresh_at = None
 
     def start(self, pet_state, mood_state="AWAKE", level=1, stage_idx=1):
+        self._refresh_at = None
         if not self.cfg.get("enable_ble", True):
             self.mode_label = "DISABLED"
             return False
@@ -258,10 +281,11 @@ class StreetPassBLE:
             ble = self._ble_cls()
             if not ble.init(self._on_server_evt):
                 self.mode_label = "INIT_FAIL"
+                self._refresh_at = gp_clock.ticks_add(gp_clock.ticks_ms(), 5000)
                 return False
             self._ble = ble
             ble.set_dataformat(ble.DATAFMT_STRING)
-            dev_name = ("UKPET_" + str(self.cfg.get("pet_ascii_name", "MOCHI")).upper())[:12]
+            dev_name = _local_name(self.cfg.get("pet_ascii_name", "MOCHI"))
             ble.start(dev_name)
             try:
                 self.ble_addr = str(ble.get_addr() or "")
@@ -271,15 +295,17 @@ class StreetPassBLE:
             ble.add_service(0, STREETPASS_SERVICE_UUID, True)
             props = ble.PROP_READ | ble.PROP_WRITE | ble.PROP_NOTIFY
             ble.add_character(0, 0, props, STREETPASS_CHAR_CARD_UUID)
-            ble.set_character_value(
-                0, 0, ble.PERM_READ | ble.PERM_WRITE, STREETPASS_CHAR_CARD_UUID, 160, str_to_hex(self._card_text)
-            )
+            if ble.set_character_value(
+                0, 0, ble.PERM_READ | ble.PERM_WRITE, STREETPASS_CHAR_CARD_UUID, CARD_SIZE, str_to_hex(self._card_text)
+            ) is False:
+                raise OSError("ble_card_failed")
             ble.add_descriptor(0, 0, ble.PERM_READ | ble.PERM_WRITE, CCCD_UUID, "0000")
 
             ble.add_character(0, 1, props, STREETPASS_CHAR_HANDSHAKE_UUID)
-            ble.set_character_value(
-                0, 1, ble.PERM_READ | ble.PERM_WRITE, STREETPASS_CHAR_HANDSHAKE_UUID, 160, str_to_hex("READY")
-            )
+            if ble.set_character_value(
+                0, 1, ble.PERM_READ | ble.PERM_WRITE, STREETPASS_CHAR_HANDSHAKE_UUID, CARD_SIZE, str_to_hex("READY")
+            ) is False:
+                raise OSError("ble_handshake_failed")
             ble.add_descriptor(0, 1, ble.PERM_READ | ble.PERM_WRITE, CCCD_UUID, "0000")
 
             if ble.set_adv_data(self.adv_hex) is False or ble.advertise() is False:
@@ -291,9 +317,23 @@ class StreetPassBLE:
             print("[BLE] server start warn:", e)
             self.stop()
             self.mode_label = "ERR"
+            self._refresh_at = gp_clock.ticks_add(gp_clock.ticks_ms(), 5000)
             return False
 
+    def poll_refresh(self, pet_state, mood_state, level, stage_idx):
+        # Service registration blocks. Only run from the game loop, after
+        # the current peer disconnects and with the latest pet state.
+        if self._refresh_at is None or self.connected_peer:
+            return
+        if gp_clock.ticks_diff(gp_clock.ticks_ms(), self._refresh_at) < 0:
+            return
+        if not self.server_ready:
+            return self.start(pet_state, mood_state, level, stage_idx)
+        return self.refresh_advertisement(pet_state, mood_state, level, stage_idx)
+
     def refresh_advertisement(self, pet_state, mood_state, level, stage_idx):
+        if not self.server_ready and self._refresh_at is not None:
+            return False
         city = gp_geo.get_city_by_code(pet_state.get("current_city", "SH")) or gp_geo.get_city_by_code("SH")
         new_adv = build_streetpass_adv_hex(
             self.cfg.get("device_id", "geo_pet_01"),
@@ -311,30 +351,36 @@ class StreetPassBLE:
             city["snack"],
         )
         if new_adv == self.adv_hex and new_card == self._card_text:
+            self._refresh_at = None
             return
         if self.server_ready and self._ble is not None:
-            try:
-                if new_card != self._card_text and self._ble.set_character_value(
-                    0, 0, self._ble.PERM_READ | self._ble.PERM_WRITE,
-                    STREETPASS_CHAR_CARD_UUID, 160, str_to_hex(new_card)
-                ) is False:
+            # The April EC200U firmware accepts set_character_value on a
+            # published service but continues serving its original bytes.
+            # Keep the current advertisement paired with the current card.
+            if new_card != self._card_text:
+                if self.connected_peer:
+                    self._refresh_at = gp_clock.ticks_ms()
                     return False
+                self.stop()
+                return self.start(pet_state, mood_state, level, stage_idx)
+            try:
                 if self._ble.set_adv_data(new_adv) is False:
                     return False
             except Exception:
                 return False
+        self._refresh_at = None
         self.adv_hex = new_adv
         self._card_text = new_card
         return True
 
-    def _enqueue_encounter(self, peer, cooldown_s=120):
+    def _enqueue_encounter(self, peer, cooldown_s=STREETPASS_COOLDOWN_S):
         if not peer or not peer.get("peer_id"):
             return False
         pid = str(peer["peer_id"])
         own = str(self.cfg.get("device_id", ""))
         # A GATT card names the device, while its advertisement only has
         # the 16-bit tag. Share one cooldown window for those two paths.
-        if not (len(pid) == 8 and pid.startswith("ble_")):
+        if peer.get("via") != "ble_scan" or not (len(pid) == 8 and pid.startswith("ble_")):
             pid = "ble_%04x" % _short_id_u16(pid)
         if peer["peer_id"] == own or pid == "ble_%04x" % _short_id_u16(own) or len(self._pending_encounters) >= 6:
             return False
@@ -371,14 +417,14 @@ class StreetPassBLE:
             if uuid == STREETPASS_CHAR_HANDSHAKE_UUID:
                 peer = parse_gatt_card(val, addr=evt.get("addr", ""), rssi=-56)
                 if peer is not None:
-                    self._enqueue_encounter(peer, cooldown_s=20)
+                    self._enqueue_encounter(peer)
                     if self.notify_enabled:
                         try:
                             self._ble.notify(STREETPASS_CHAR_CARD_UUID, len(self._card_text.encode("utf-8")), self._card_text)
                         except Exception:
                             pass
 
-    def inject_adv_frame(self, adv_hex, name="", addr="", rssi=-60, cooldown_s=120):
+    def inject_adv_frame(self, adv_hex, name="", addr="", rssi=-60, cooldown_s=STREETPASS_COOLDOWN_S):
         """解析扫描到的广播包（支持真机 BLEClient 回调或测试/演示注入）。"""
         peer = parse_streetpass_adv_hex(adv_hex, fallback_name=name, addr=addr, rssi=rssi)
         if peer is None:
@@ -449,17 +495,22 @@ class StreetPassBLE:
         return items
 
     def stop(self):
-        if self._ble is not None:
-            try:
-                self._ble.stop()
-            except Exception:
-                pass
-            try:
-                self._ble.deinit()
-            except Exception:
-                pass
-            self._ble = None
+        ble = self._ble
+        self._ble = None
+        self._refresh_at = None
+        self.connected_peer = False
+        self.notify_enabled = False
         self.server_ready = False
+        self.mode_label = "OFF"
+        if ble is not None:
+            try:
+                ble.stop()
+            except Exception:
+                pass
+            try:
+                ble.deinit()
+            except Exception:
+                pass
 
     def get_status(self):
         return {

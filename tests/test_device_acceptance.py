@@ -672,3 +672,568 @@ def test_boot_switch_decision_is_not_resampled(monkeypatch, capsys):
         ctx.setattr(builtins, "__import__", guarded_import)
         exec(compile(main_src, "main.py", "exec"), {"SAFE_MODE": True})
     assert "SAFE_MODE active" in capsys.readouterr().out
+
+
+def test_real_gatt_hex_and_other_paths_share_full_two_minutes(app, tick):
+    # The April EC200U build reports hexadecimal strings even in DATAFMT_STRING.
+    card = gp_ble_pass.encode_gatt_card("test_b", "乙猫", "BJ", 3, "冰糖葫芦鱼饼")
+    app.ble._ble = SimpleNamespace(EVT_CONNECTED=0, EVT_DISCONNECTED=1, EVT_DESCDATA=3, EVT_VAL_DATA=4)
+    event = {"event": 4, "uuid": 0xFFF2, "value": gp_ble_pass.str_to_hex(card)}
+    start = tick[0]
+    app.ble._on_server_evt(event)
+    app.ble._on_server_evt(event)
+    assert len(app.ble.drain_encounters()) == 1
+    first_xp = app.pet["xp"]
+    adv = gp_ble_pass.build_streetpass_adv_hex("test_b", "T20B", 3, "STREETPASS", "BJ")
+    for elapsed in (20000, 76000, 119999):
+        tick[0] = start + elapsed
+        app.ble._on_server_evt(event)
+        assert not app.ble.drain_encounters()
+        assert not app.handle_command({"action": "streetpass_hit", "adv_hex": adv})["ok"]
+        assert not app.handle_command({"action": "streetpass_hit", "peer_id": "test_b"})["ok"]
+    assert app.pet["streetpass_count"] == 1 and app.pet["xp"] == first_xp
+    assert app.pet["snacks"]["冰糖葫芦鱼饼"] == 1
+    tick[0] = start + 120000
+    app.ble._on_server_evt(event)
+    assert len(app.ble.drain_encounters()) == 1
+    assert app.pet["streetpass_count"] == 2 and app.pet["xp"] == first_xp + 25
+
+
+def test_board_reports_placeholder_address_even_on_working_lte(app):
+    app.net._net_cls = lambda: SimpleNamespace(is_connected=lambda: True, get_ip=lambda: "0.0.0.0")
+    assert app.net.query_cellular()
+    assert app.net.ip_addr == ""
+
+
+@pytest.mark.parametrize("device_id", ["ble_12ab", "city_trip_device_number_32", "pet|east"])
+def test_adv_tag_uses_the_same_identifier_as_the_serialized_card(app, device_id):
+    adv = gp_ble_pass.build_streetpass_adv_hex(device_id, "TEST", 1, "AWAKE", "SH")
+    card = gp_ble_pass.encode_gatt_card(device_id, "猫", "SH", 1, "礼物")
+    parsed = gp_ble_pass.parse_gatt_card(card)
+    assert app.ble.inject_adv_frame(adv)
+    assert not app.ble._enqueue_encounter(parsed)
+    own = gp_ble_pass.StreetPassBLE({"device_id": device_id})
+    assert not own._enqueue_encounter(parsed)
+    assert not own.inject_adv_frame(adv)
+
+
+def test_cold_boot_retries_unavailable_ufs_before_loading_saves(monkeypatch):
+    import time
+    calls = []
+    files = SimpleNamespace(statvfs=lambda name: (_ for _ in ()).throw(OSError(5)))
+    with pytest.raises(gp_storage.MediaUnavailable):
+        gp_storage.GeoPetStorage(file_cls=files)
+
+    def make():
+        calls.append("open")
+        if calls.count("open") == 1:
+            raise gp_storage.MediaUnavailable("UFS")
+        return SimpleNamespace(run_forever=lambda: calls.append("run"))
+
+    monkeypatch.setattr(gp_app, "GeoPetApp", make)
+    monkeypatch.setattr(time, "sleep_ms", calls.append, raising=False)
+    src = (ROOT / "micropython/geo_pet/main.py").read_text()
+    exec(compile(src, "main.py", "exec"), {"SAFE_MODE": False})
+    assert calls == [1500, "open", 3000, "open", "run"]
+
+
+def test_unconfirmed_missing_save_does_not_replace_recovered_progress(app):
+    st = app.storage
+    old = dict(app.pet, xp=480, total_steps=990)
+    # Storage was unreachable on first read, then becomes available before the first save.
+    st._media.write_bytes("gp_state.json", b'{"xp":480,"total_steps":990}')
+    assert not st.save_pet_state(app.pet)
+    restored = st.load_pet_state()
+    assert restored["total_steps"] == old["total_steps"] and restored["xp"] == old["xp"]
+    assert st.save_pet_state(dict(restored, total_steps=991))
+    assert st.load_pet_state()["total_steps"] == 991
+
+
+def test_known_save_cannot_be_replaced_when_both_read_and_size_fail(app, monkeypatch):
+    st = app.storage
+    assert st.save_pet_state(dict(app.pet, total_steps=990))
+    assert st.load_pet_state()["total_steps"] == 990
+    with monkeypatch.context() as m:
+        m.setattr(st._media, "read_bytes", lambda *args: None)
+        m.setattr(st._media, "file_size", lambda *args: -1)
+        m.setattr(st._media, "write_bytes", lambda *args: pytest.fail("overwrite during outage"))
+        assert not st.save_pet_state(dict(app.pet, total_steps=1))
+    assert st.load_pet_state()["total_steps"] == 990
+
+
+def test_transient_ufs_read_retry_and_no_silent_fallback(app):
+    st = app.storage
+    st.prefix = "UFS:"
+    raw = b'{"xp":480,"total_steps":990}'
+    st._media.file_size = lambda name: len(raw)
+    reads = iter([None, raw, None, None])
+    st._media.read_bytes = lambda *args: next(reads)
+    assert st.load_pet_state()["total_steps"] == 990
+    with pytest.raises(gp_storage.MediaUnavailable):
+        st.load_pet_state()
+
+
+def test_fresh_boards_have_distinct_local_only_identities(tmp_path, monkeypatch):
+    import binascii
+    import hashlib
+    monkeypatch.setitem(sys.modules, "uhashlib", hashlib)
+    monkeypatch.setitem(sys.modules, "ubinascii", binascii)
+    machine = SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "machine", machine)
+    monkeypatch.setattr(gp_comms, "_on_device", lambda: True)
+    monkeypatch.setattr(gp_sensors.GeoPetSensors, "_init_hardware", lambda self: None)
+    monkeypatch.setattr(gp_storage.GeoPetStorage, "load_credentials", lambda st: pytest.fail("no identity"))
+    ids = []
+    for suffix in [b"first", b"second", b"first"]:
+        machine.unique_id = lambda: suffix
+        a = gp_app.GeoPetApp({"enable_lcd":False}, flash_dir=str(tmp_path/"f"), media_dir=str(tmp_path/"m"))
+        assert a.local_only and not a.net._brokers() and not a.net.connect(force=True)
+        assert a.begin_voice_postcard() == (False, "device_unconfigured")
+        assert a.receive_visit_and_play("id")["error"] == "device_unconfigured"
+        assert not a.audio.recording and a.status_ascii == "SETUP CLOUD"
+        assert a.cfg["device_id"].startswith("local_") and len(a.cfg["device_id"]) <= 18
+        ids.append((a.cfg["device_id"], a.cfg["pet_ascii_name"]))
+    assert ids[0] == ids[2] and ids[0][0] != ids[1][0] and ids[0][1] != ids[1][1]
+    assert not list((tmp_path/"f").iterdir()) and not list((tmp_path/"m").iterdir())
+
+
+def test_unavailable_location_media_before_registering_peripherals(tmp_path, monkeypatch):
+    # A failed load must not leave an audio callback bound to the abandoned app.
+    def failed_load(st):
+        raise gp_storage.MediaUnavailable("media lost during startup")
+
+    def side_effect(*args, **kwargs):
+        pytest.fail("registered peripherals before all media reads succeeded")
+
+    monkeypatch.setattr(gp_storage.GeoPetStorage, "load_last_location", failed_load)
+    monkeypatch.setattr(gp_audio, "GeoPetAudio", side_effect)
+    monkeypatch.setattr(gp_lcd, "GeoPetLCD", side_effect)
+    with pytest.raises(gp_storage.MediaUnavailable):
+        gp_app.GeoPetApp(mock_hw=True, flash_dir=str(tmp_path), media_dir=str(tmp_path))
+
+
+@pytest.mark.parametrize("stats", [(0, 0), (2048, 4096), (-1, 2000), (0, 500), (2048, -1)])
+def test_absent_or_invalid_storage_counters_are_not_a_blank_card(stats):
+    fs = SimpleNamespace(statvfs=lambda name: stats)
+    with pytest.raises(gp_storage.MediaUnavailable):
+        gp_storage.GeoPetStorage(file_cls=fs)
+
+
+def test_first_save_retries_after_unconfirmed_readback(app, monkeypatch):
+    st = app.storage
+    original = st._media.read_bytes
+    with monkeypatch.context() as m:
+        m.setattr(st._media, "read_bytes", lambda *args: None)
+        assert not st.save_thresholds({"hot_temp_c": 30})
+    assert original("gp_thresholds.json")
+    assert st.save_thresholds({"hot_temp_c": 30})
+    assert st.save_thresholds({"hot_temp_c": 31})
+    assert st.load_thresholds() == {"hot_temp_c": 31}
+    assert b"30" in original("gp_thresholds.json.bak")
+
+
+def test_saved_game_retry_after_failed_write_removed_primary(app, monkeypatch):
+    st = app.storage
+    assert st.save_pet_state(dict(app.pet, xp=234))
+    original = st._media.write_bytes
+
+    def cut_after_delete(path, data):
+        if path.endswith(".bak"):
+            return original(path, data)
+        st._media.remove(path)
+        raise OSError("lost write")
+
+    with monkeypatch.context() as m:
+        m.setattr(st._media, "write_bytes", cut_after_delete)
+        assert not st.save_pet_state(dict(app.pet, xp=235))
+    assert st._media.file_size("gp_state.json") < 0
+    assert st.save_pet_state(dict(app.pet, xp=236))
+    assert st.load_pet_state()["xp"] == 236
+    st._media.remove("gp_state.json")
+    assert st.load_pet_state()["xp"] == 234
+
+
+def test_no_audio_or_save_when_media_offline(app, monkeypatch):
+    def unexpected(*a, **kw):
+        pytest.fail("mutated storage or started audio while offline")
+
+    app.audio.available = True
+    st = app.storage
+    st.prefix = "UFS:"
+    monkeypatch.setattr(st, "media_free_bytes", lambda: -1)
+    monkeypatch.setattr(st, "remove_media", unexpected)
+    monkeypatch.setattr(st._media, "write_bytes", unexpected)
+    monkeypatch.setattr(app.audio, "start_record", unexpected)
+    assert app.begin_voice_postcard() == (False, "media_unavailable")
+    assert app.receive_visit_and_play("sample")["error"] == "media_unavailable"
+    assert not st.save_pet_state(dict(app.pet, xp=181))
+    with pytest.raises(gp_storage.MediaUnavailable):
+        st.prepare_download("UFS:test.wav", 46080)
+
+
+@pytest.mark.parametrize("kind", ["playing_wav", "playing_tts", "recording"])
+def test_audio_driver_rejects_competing_wav_without_stopping(app, kind):
+    def unexpected(*args):
+        pytest.fail("other audio operation was interrupted")
+
+    au = app.audio
+    au._audio = SimpleNamespace(play_local=unexpected, play_stop=unexpected, tts_stop=unexpected)
+    au.available = True
+    setattr(au, kind, True)
+    assert not au.start_play_wav("next.wav")[0]
+    assert getattr(au, kind)
+
+
+def test_network_reinitializes_failed_driver(app):
+    calls = []
+
+    class Network:
+        initialized = False
+
+        def init(self):
+            calls.append("init")
+            if len(calls) == 1:
+                raise OSError("not ready")
+            self.initialized = True
+
+        def is_connected(self):
+            if not self.initialized:
+                raise OSError("Network not initialized")
+            return True
+
+    app.net._net_cls = Network
+    assert not app.net.query_cellular()
+    assert app.net.query_cellular()
+    assert calls == ["init", "init"]
+
+
+def test_optional_ip_and_signal_cannot_disconnect_attached_modem(app):
+    def unavailable():
+        raise OSError("not supported")
+
+    link = app.net
+    link._net_cls = lambda: SimpleNamespace(is_connected=lambda: True, get_ip=unavailable, get_signal=unavailable)
+    link.mqtt_online = True
+    link.rsrp, link.sinr, link.csq = -75, 10, 30
+    assert link.query_cellular() and link.mqtt_online
+    assert not link.ip_addr and (link.rsrp, link.sinr, link.csq) == (None, None, None)
+
+
+def test_retry_delay_starts_after_slow_mqtt_failure(app, tick):
+    attempts = []
+
+    def slow_failure(*args):
+        attempts.append(tick[0])
+        tick[0] += 53000
+        raise OSError("offline")
+
+    link = app.net
+    link.cfg["mqtt_broker"] = "broker.example"
+    link._mqtt_factory = slow_failure
+    assert not link.connect()
+    assert not link.connect()
+    assert len(attempts) == 1
+    tick[0] += 8000
+    assert not link.connect()
+    assert len(attempts) == 2
+    tick[0] += 8000
+    assert not link.connect()
+    assert len(attempts) == 2
+    tick[0] += 8000
+    assert not link.connect()
+    assert len(attempts) == 3
+    assert not link.connect(force=True)
+    assert len(attempts) == 4
+
+
+def test_reappearing_primary_beats_older_generation(app, monkeypatch):
+    st = app.storage
+    assert st.save_pet_state(dict(app.pet, total_steps=988))
+    assert st.save_pet_state(dict(app.pet, total_steps=990))
+    read = st._media.read_bytes
+    with monkeypatch.context() as m:
+        m.setattr(st._media, "read_bytes", lambda path, *a: None if path.endswith(".json") else read(path, *a))
+        older = st.load_pet_state()
+        assert older["total_steps"] == 988
+    assert not st.save_pet_state(dict(older, total_steps=989))
+    assert st.load_pet_state()["total_steps"] == 990
+
+
+def test_unreadable_first_open_recovers_even_when_size_lookup_also_failed(app):
+    st = app.storage
+    st.prefix = "UFS:"
+    reads = iter([None, b'{"xp":20,"total_steps":987}'])
+    st._media.file_size = lambda path: -1
+    st._media.read_bytes = lambda *a: next(reads)
+    assert st.load_pet_state()["total_steps"] == 987
+
+
+def test_failed_audio_request_retains_previous_slot(app):
+    st = app.storage
+    st._media.write_bytes("gp_p1.wav", b"previous")
+    app.net.request_audio = lambda r: {"ok": False, "error": "no_visit"}
+    app.http = gp_mqtt_audio.GeoPetMqttAudioClient(app.net)
+    assert not app.receive_visit_and_play("no_visit")["ok"]
+    assert st._media.read_bytes("gp_p1.wav") == b"previous"
+
+
+def test_local_only_screen_and_controls_match_actual_audio_capabilities(app, monkeypatch):
+    app.local_only = True
+    canvas = Canvas()
+    screen = []
+    original = canvas.show_string
+
+    def text(x, y, msg, *args):
+        screen.append(msg.strip())
+        original(x, y, msg, *args)
+
+    canvas.show_string = text
+    app.lcd = gp_lcd.GeoPetLCD(lcd_obj=canvas)
+    monkeypatch.setattr(app.audio, "start_record", lambda path: pytest.fail("local-only MIC"))
+    app.handle_joystick_or_sw("JOY_RIGHT")
+    assert "Cloud disabled" in screen and "Sync Cloud" not in screen
+    app.handle_joystick_or_sw("JOY_RIGHT")
+    assert "LOCAL MODE" in screen and "Voice mail disabled" in screen and "Rec Voice Card" not in screen
+    for command in ("JOY_CENTER", "JOY_DOWN", "JOY_DOWN", "SW_SHORT", "SW_LONG_START", "SW_LONG_END"):
+        app.handle_joystick_or_sw(command)
+    assert not app.audio.recording and app.status_ascii == "SETUP CLOUD"
+    screen.clear()
+    app.local_only = False
+    assert app.render_lcd(force=True)
+    assert ">Rec Voice Card" in screen and "LOCAL MODE" not in screen
+
+
+@pytest.mark.parametrize("char", ["猫", "🐾", "a"])
+def test_card_size_is_in_bytes_and_matches_advertisement(app, char):
+    device = char * 24
+    name = char * 16
+    gift = char * 16
+    card = gp_ble_pass.encode_gatt_card(device, name, "BJ", 99, gift)
+    raw = card.encode("utf-8")
+    assert len(raw) <= 160
+    peer = gp_ble_pass.parse_gatt_card(raw + bytes(160 - len(raw)))
+    assert peer["peer_id"] == device[:18]
+    assert peer["peer_name"] in name and peer["exchanged_gift"] in gift
+    assert app.ble._enqueue_encounter(peer)
+    adv = gp_ble_pass.build_streetpass_adv_hex(device, "猫*B-!2", 99, "AWAKE", "BJ")
+    assert b"UKPET_B2" in bytes.fromhex(adv)
+    assert not app.ble.inject_adv_frame(adv)
+    assert not gp_ble_pass.parse_gatt_card(card + "x" * 160)
+
+
+def test_gatt_keeps_fields_readable_by_the_web_client():
+    raw = gp_ble_pass.encode_gatt_card("a|b", " |\r\x00", "SH", 2, "a\nb")
+    assert raw == "PASS|a_b|PET|SH|2|ab"
+    assert not gp_ble_pass.parse_gatt_card("PASS|other|a\nb|SH|3|gift")
+
+
+@pytest.mark.parametrize("cut", [0, 7, None])
+def test_first_incomplete_save_can_retry_in_the_same_session(app, monkeypatch, cut):
+    st = app.storage
+    write = st._media.write_bytes
+
+    def incomplete(name, data):
+        write(name, data[:cut])
+        raise OSError("close_error" if cut is None else "short_media_write")
+
+    with monkeypatch.context() as m:
+        m.setattr(st._media, "write_bytes", incomplete)
+        assert not st.save_pet_state(dict(app.pet, xp=67))
+    assert st.save_pet_state(dict(app.pet, xp=68))
+    assert st.load_pet_state()["xp"] == 68
+
+
+def test_first_incomplete_save_does_not_replace_an_unexpected_file(app, monkeypatch):
+    st = app.storage
+    write = st._media.write_bytes
+
+    def incomplete(name, data):
+        write(name, data[:7])
+        raise OSError("short_media_write")
+
+    with monkeypatch.context() as m:
+        m.setattr(st._media, "write_bytes", incomplete)
+        assert not st.save_pet_state(dict(app.pet, xp=67))
+    for other in (b'{"xp":777}', b'{"old":', b"unrecognized"):
+        write("gp_state.json", other)
+        assert not st.save_pet_state(dict(app.pet, xp=68))
+        assert st._media.read_bytes("gp_state.json") == other
+
+
+@pytest.mark.parametrize("name", ["state", "loc"])
+def test_failed_readback_invalidates_dirty_check_even_on_revert(app, monkeypatch, name):
+    st = app.storage
+    if name == "state":
+        save = st.save_pet_state
+        old = dict(app.pet, xp=287)
+        new = dict(app.pet, xp=288)
+    else:
+        save = st.save_last_location
+        old = {"lat": 30, "lon": 120, "ts": 100}
+        new = {"lat": 31, "lon": 121, "ts": 140}
+    path = "gp_" + name + ".json"
+    read = st._media.read_bytes
+    assert save(old)
+    prior = read(path)
+    with monkeypatch.context() as m:
+        # The old primary and .bak can both be read. Only the new primary
+        # fails verification, although the data did reach the medium.
+        def miss_new_file(p, *args):
+            result = read(p, *args)
+            return None if p == path and result != prior else result
+
+        m.setattr(st._media, "read_bytes", miss_new_file)
+        assert not save(new)
+    assert read(path) != prior
+    assert save(old)
+    assert read(path) == prior
+
+
+@pytest.mark.parametrize("failure", [OSError, KeyboardInterrupt])
+@pytest.mark.parametrize("close_error", [False, True])
+def test_modem_append_closes_handle_if_seek_fails(failure, close_error):
+    events = []
+
+    def seek(offset, origin):
+        events.append((offset, origin))
+        raise failure("seek failed")
+
+    def close():
+        events.append("closed")
+        if close_error:
+            raise OSError("close failed")
+
+    def opened(path, mode):
+        events.append((path, mode))
+        return SimpleNamespace(seek=seek, close=close)
+
+    modem = SimpleNamespace(statvfs=lambda name: (0, 0), open=opened, SEEK_END=2)
+    backend = gp_storage._QuectelMediaBackend(modem)
+    with pytest.raises(failure, match="seek failed"):
+        backend.open_append("UFS:test.wav")
+    assert events == [("UFS:test.wav", "a"), (0, modem.SEEK_END), "closed"]
+
+
+class SnapshotRadio:
+    """Like the April BLE service, publish character values only at registration."""
+
+    DATAFMT_STRING, PROP_READ, PROP_WRITE, PROP_NOTIFY = 0, 1, 2, 4
+    PERM_READ, PERM_WRITE = 1, 2
+    EVT_CONNECTED, EVT_DISCONNECTED, EVT_DESCDATA, EVT_VAL_DATA = 0, 1, 3, 4
+
+    def __init__(self):
+        self.starts = 0
+        self.stops = 0
+        self.fail_init = self.fail_adv = self.fail_card = False
+        self.live = self.staged = self.adv = None
+
+    def init(self, cb):
+        self.starts += 1
+        self.callback = cb
+        return not self.fail_init
+
+    def deinit(self):
+        self.live = None
+
+    def stop(self):
+        self.stops += 1
+
+    def start(self, name):
+        self.staged = None
+
+    def set_character_value(self, service, index, perm, uuid, length, hex_value):
+        if uuid == 0xFFF1:
+            if self.fail_card:
+                return False
+            self.staged = bytes.fromhex(hex_value).ljust(length, b"\x00")
+
+    def set_adv_data(self, value):
+        if self.fail_adv:
+            return False
+        self.adv = gp_ble_pass.parse_streetpass_adv_hex(value)
+
+    def advertise(self):
+        if self.live is None:
+            self.live = self.staged
+
+    def get_addr(self):
+        return ""
+
+    def add_service(self, *args):
+        pass
+
+    add_character = add_descriptor = set_dataformat = add_service
+
+
+@pytest.fixture
+def radio(app):
+    board = SnapshotRadio()
+    app.ble._ble_cls = lambda: board
+    app.pet["xp"] = 0
+    app._sync_level_fields()
+    assert app.ble.start(app.pet, app.state, app.pet["level"], app._stage_idx())
+    return board
+
+
+def test_frozen_gatt_restarts_only_when_card_changes(app, radio):
+    peer = gp_ble_pass.parse_gatt_card("PASS|test|猫|SH|1|零食")
+    assert app.ble._enqueue_encounter(peer)
+    assert app.ble.refresh_advertisement(app.pet, "SLEEPING", 1, 0)
+    assert radio.adv["peer_mood"] == "SLEEPING" and radio.starts == 1
+    for city, level in [("HZ", 1), ("HZ", 2), ("SH", 2)]:
+        app.pet["current_city"] = city
+        assert app.ble.refresh_advertisement(app.pet, "AWAKE", level, 1)
+        card = gp_ble_pass.parse_gatt_card(radio.live)
+        assert card["peer_city"] == radio.adv["peer_city"] == city
+        assert card["peer_level"] == radio.adv["peer_level"] == level
+        assert card["exchanged_gift"] == gp_geo.get_city_by_code(city)["snack"]
+        assert not app.ble._enqueue_encounter(peer)
+    assert len(app.ble._pending_encounters) == 1
+    assert radio.starts == 4 and radio.stops == 3
+
+
+def test_card_refresh_waits_for_disconnect_and_publishes_latest_state(app, radio):
+    first = radio.live
+    radio.callback({"event": radio.EVT_CONNECTED})
+    for city in ("HZ", "CD"):
+        app.pet["current_city"] = city
+        app.publish_state()
+    assert radio.live == first and radio.adv["peer_city"] == "SH"
+    app.step_once()
+    assert not radio.stops
+    radio.callback({"event": radio.EVT_DISCONNECTED})
+    assert not radio.stops  # No stop/start from the BLE event callback.
+    app.step_once()
+    assert radio.stops == 1 and radio.starts == 2
+    assert gp_ble_pass.parse_gatt_card(radio.live)["peer_city"] == radio.adv["peer_city"] == "CD"
+
+
+@pytest.mark.parametrize("failure", ["fail_init", "fail_adv", "fail_card"])
+def test_restart_failure_waits_then_retries_without_losing_current_city(app, radio, tick, failure):
+    setattr(radio, failure, True)
+    app.pet["current_city"] = "HZ"
+    app.publish_state()
+    assert not app.ble.server_ready
+    setattr(radio, failure, False)
+    app.pet["current_city"] = "SZ"
+    tick[0] += 4999
+    app.step_once()
+    assert radio.starts == 2 and not app.ble.server_ready
+    tick[0] += 1
+    app.step_once()
+    assert radio.starts == 3 and app.ble.server_ready
+    assert gp_ble_pass.parse_gatt_card(radio.live)["peer_city"] == radio.adv["peer_city"] == "SZ"
+    app.ble.stop()
+    tick[0] += 6000
+    app.step_once()
+    assert not app.ble.server_ready and radio.starts == 3
+
+
+def test_pending_card_cancelled_if_city_reverts_during_connection(app, radio):
+    radio.callback({"event": radio.EVT_CONNECTED})
+    for city in ("HZ", "SH"):
+        app.pet["current_city"] = city
+        app.publish_state()
+    radio.callback({"event": radio.EVT_DISCONNECTED})
+    app.step_once()
+    assert not radio.stops and radio.starts == 1

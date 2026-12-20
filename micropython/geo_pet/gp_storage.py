@@ -5,6 +5,19 @@ import os
 import struct
 
 
+class MediaUnavailable(OSError):
+    """The modem has not confirmed that we can load this board's save."""
+
+
+def _partial_digest(data):
+    # Keep only a fingerprint of a confirmed first-write fragment in RAM.
+    try:
+        import uhashlib as h
+    except ImportError:
+        import hashlib as h
+    return h.sha256(data).digest()
+
+
 def _flush_flash():
     if hasattr(os, "sync"):
         try:
@@ -107,7 +120,9 @@ class _QuectelMediaBackend:
             drv = "SD" if self.media_name == "SD" else "UFS"
             st = self._File.statvfs(drv)
             if isinstance(st, (tuple, list)) and len(st) >= 2:
-                return int(st[1])
+                total, free = int(st[0]), int(st[1])
+                if total > 0 and 0 <= free <= total:
+                    return free
         except Exception:
             pass
         return -1
@@ -136,7 +151,15 @@ class _QuectelMediaBackend:
 
     def open_append(self, path):
         f = self._File.open(path, "a")
-        f.seek(0, self._File.SEEK_END)
+        # The caller cannot close the modem handle until we return it.
+        try:
+            f.seek(0, self._File.SEEK_END)
+        except BaseException:
+            try:
+                f.close()
+            except OSError:
+                pass
+            raise
         return f
 
     def read_bytes(self, path, max_bytes=None):
@@ -267,6 +290,9 @@ class GeoPetStorage:
                 self._media = _LocalMediaBackend(flash_dir)
         self.media_name = self._media.media_name
         self.prefix = self._media.prefix
+        if self.prefix and self.media_free_bytes() < 0:
+            raise MediaUnavailable("media not ready")
+        self._save_source = {}
         self.rec_wav_path = self.prefix + "gp_rec.wav"
         self.play_wav_path = self.prefix + "gp_p0.wav"
         self._play_slot = 0
@@ -283,8 +309,8 @@ class GeoPetStorage:
     def next_play_wav_path(self):
         self._play_slot = (self._play_slot + 1) % 4
         target = self.prefix + "gp_p%d.wav" % self._play_slot
-        # Preserve the last complete slot until the new transfer succeeds.
-        self.remove_media(target)
+        # open_write replaces the target only after validating the first
+        # response. Keep the old slot intact if the request itself fails.
         self.play_wav_path = target
         return self.play_wav_path
 
@@ -292,7 +318,9 @@ class GeoPetStorage:
         if size <= 44 or size > 256 * 1024:
             raise OSError("audio_size_out_of_range")
         available = self.media_free_bytes()
-        if 0 <= available < size + 8192:
+        if available < 0:
+            raise MediaUnavailable("media_unavailable")
+        if available < size + 8192:
             if path == self.play_wav_path:
                 self.cleanup_play_slots(keep_path=path)
                 available = self.media_free_bytes()
@@ -376,15 +404,29 @@ class GeoPetStorage:
     def _read_media_json(self, name, default=None):
         self._media_fallback = False
         for suffix in ("", ".bak"):
-            raw = self._media.read_bytes(self.prefix + name + suffix, 12289)
+            path = self.prefix + name + suffix
+            raw = self._media.read_bytes(path, 12289)
+            # File.open reports both a missing file and transient modem I/O
+            # as an error. A directory listing may also omit a valid entry.
+            if raw is None and self.prefix:
+                seen = self._media.file_size(path) >= 0
+                raw = self._media.read_bytes(path, 12289)
+                if raw is None and seen:
+                    raise MediaUnavailable("media read failed")
             if raw:
                 try:
                     obj = json.loads(raw.decode("utf-8"))
                     if self._valid_media_json(name, obj):
+                        self._save_source[name] = "backup" if suffix else "primary"
                         self._media_fallback = bool(suffix)
                         return obj
                 except ValueError:
                     pass
+        if self.prefix and self.media_free_bytes() < 0:
+            raise MediaUnavailable("media went offline")
+        # Do not later replace a save that reappears after an ambiguous open,
+        # or destroy the only remaining copy of an unreadable save.
+        self._save_source[name] = "missing"
         return default
 
     def _write_media_json(self, name, obj, encoded=None):
@@ -395,23 +437,56 @@ class GeoPetStorage:
             data = (encoded if encoded is not None else json.dumps(obj)).encode("utf-8")
             if len(data) > 12288 or not self._valid_media_json(name, obj):
                 return False
+            if self.prefix and self.media_free_bytes() < 0:
+                return False
             old = self._media.read_bytes(path, 12289)
+            source = self._save_source.get(name)
+            if old is None and source == "primary":
+                return False
             if old == data:
+                self._save_source[name] = "primary"
                 return True
+            creating = source == "missing" or isinstance(source, bytes)
+            if creating:
+                if self._media.file_size(path + ".bak") >= 0:
+                    return False
+                # An interrupted first save has no previous generation. Only
+                # resume over the exact fragment we saw after our own write.
+                if old is not None and (source == "missing" or _partial_digest(old) != source):
+                    return False
             if old:
                 try:
                     valid = self._valid_media_json(name, json.loads(old.decode("utf-8")))
                 except ValueError:
                     valid = False
                 if valid:
+                    # A valid primary reappeared while using a fallback. It
+                    # may contain newer progress. Require a fresh load first.
+                    if source == "backup":
+                        return False
                     self._media.write_bytes(path + ".bak", old)
                     if self._media.read_bytes(path + ".bak") != old:
                         return False
+                    # File.write_bytes can remove the old primary and fail
+                    # before creating a new one. A verified backup survives.
+                    self._save_source[name] = "writing"
             elif old is None and self._media.file_size(path) >= 0:
                 return False
             old = None
-            self._media.write_bytes(path, data)
-            return self._media.read_bytes(path) == data
+            finished = False
+            try:
+                self._media.write_bytes(path, data)
+                finished = True
+            finally:
+                # close() can fail after the complete write. Record the
+                # observed state for retry, but still propagate the failure.
+                if finished or creating:
+                    check = self._media.read_bytes(path, 12289)
+                    if check == data or (finished and check is None):
+                        self._save_source[name] = "primary"
+                    elif creating and check is not None and len(check) < len(data) and data.startswith(check):
+                        self._save_source[name] = _partial_digest(check)
+            return check == data
         except Exception:
             return False
 
@@ -484,6 +559,9 @@ class GeoPetStorage:
         if self._write_media_json("gp_state.json", compact, encoded):
             self._last_state_json = encoded
             return True
+        # The replacement may already be on disk even when verification
+        # failed. A later change back to the old state must not be skipped.
+        self._last_state_json = ""
         return False
 
     def load_last_location(self):
@@ -512,4 +590,5 @@ class GeoPetStorage:
         if self._write_media_json("gp_loc.json", loc):
             self._last_loc_saved = (lat, lon, ts)
             return True
+        self._last_loc_saved = None
         return False

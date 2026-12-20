@@ -197,9 +197,8 @@ class GeoPetAudio:
         return bool(chunks)
 
     def start_play_wav(self, wav_path, est_duration_s=6.0):
-        if not self.available or self._audio is None or self.recording:
+        if not self.available or self._audio is None or self.recording or self.playing_tts or self.playing_wav:
             return (False, "audio_busy_or_unavailable")
-        self.stop_all_playback()
         self.play_completed = False
         last_err = ""
         for _ in range(8):

@@ -368,12 +368,16 @@ apply_config(%r)
 
 def find_default_port():
     cands = sorted(glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*") + glob.glob("/dev/cu.usbmodem*"))
-    return cands[0] if cands else "/dev/ttyACM0"
+    if len(cands) > 1:
+        raise ValueError("检测到多个候选串口，请通过 --port 指定目标掌机")
+    if not cands:
+        raise ValueError("未检测到掌机串口，请检查连接或通过 --port 指定目标")
+    return cands[0]
 
 
 def main():
     parser = argparse.ArgumentParser(description="一键压缩烧录「现世拓麻歌子」MicroPython 固件并执行真机验证")
-    parser.add_argument("--port", default=find_default_port())
+    parser.add_argument("--port", help="目标掌机串口，多设备时必填")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--device-id", default="")
     parser.add_argument("--cloud-host", default="")
@@ -394,6 +398,11 @@ def main():
         parser.error("--skip-upload 不允许清理旧文件或修改配置")
     if args.live_test and (args.self_test or args.silent_test):
         parser.error("录音发信联调与静音/外设自检不能并用")
+    if not args.port:
+        try:
+            args.port = find_default_port()
+        except ValueError as exc:
+            parser.error(str(exc))
     firmware = None if args.skip_upload else build_firmware()
 
     if not wait_for_port_free(args.port, timeout=30.0):

@@ -55,17 +55,24 @@ class GeoPetApp:
         self.storage = gp_storage.GeoPetStorage(file_cls=file_cls, flash_dir=flash_dir, media_dir=media_dir)
         saved_cfg = self.storage.load_config()
         saved_th = self.storage.load_thresholds()
-        merged = dict(gp_config.DEFAULT_CONFIG)
-        merged.update(saved_cfg)
+        merged = dict(saved_cfg)
         for k in gp_config.REMOTE_UPDATABLE_KEYS:
             if k in saved_th:
                 merged[k] = saved_th[k]
         if isinstance(cfg_override, dict):
             merged.update(cfg_override)
+        # Never turn another unprovisioned board into a clone of geo_pet_01.
+        self.local_only = not mock_hw and gp_comms._on_device() and not str(merged.get("device_id") or "").strip()
+        if self.local_only:
+            merged.update(gp_config.local_identity())
+            print("[MAIN] Local mode. Set device ID and cloud credentials to enable mail.")
         self.cfg = gp_config.sanitize_config(merged)
-        credentials = self.storage.load_credentials() if not mock_hw else {}
+        credentials = self.storage.load_credentials() if not mock_hw and not self.local_only else {}
         self.pet = self.storage.load_pet_state()
         self._sync_level_fields()
+        # Load the last optional save before registering callbacks. A modem
+        # I/O failure can restart construction from main.py.
+        self.loc = gp_comms.LocationEngine(self.storage, self.cfg, gnss_cls=gnss_cls, lbs_cls=lbs_cls)
         self.sensors = gp_sensors.GeoPetSensors(self.cfg, mock_mode=mock_hw)
         self.audio = gp_audio.GeoPetAudio(
             audio_cls=audio_cls,
@@ -79,7 +86,6 @@ class GeoPetApp:
         if self.cfg["enable_joystick"] == "auto" and "enable_lcd" not in saved_cfg and "enable_lcd" not in (cfg_override or {}):
             lcd_enabled = self.sensors.has_joystick
         self.lcd = gp_lcd.GeoPetLCD(enabled=lcd_enabled, lcd_obj=lcd_obj)
-        self.loc = gp_comms.LocationEngine(self.storage, self.cfg, gnss_cls=gnss_cls, lbs_cls=lbs_cls)
         self.net = gp_comms.GeoPetNetworkLink(
             self.cfg, on_cmd_cb=self._queue_cmd, net_cls=net_cls, mqtt_factory=mqtt_factory, credentials=credentials
         )
@@ -491,13 +497,19 @@ class GeoPetApp:
         )
 
     def begin_voice_postcard(self, target_pet_id="friend_pet_bj", meta_override=None):
+        if self.local_only:
+            self.status_ascii = "SETUP CLOUD"
+            self.render_lcd(force=True)
+            return False, "device_unconfigured"
         if self._audio_busy():
             return (False, "audio_busy")
         if not self.audio.available:
             return False, "audio_unavailable"
         available = self.storage.media_free_bytes()
+        if available < 0:
+            return False, "media_unavailable"
         need = int(16000 * self.cfg["record_max_s"]) + 44 + 8192
-        if 0 <= available < need and available + max(0, self.storage.wav_size(self.storage.rec_wav_path)) < need:
+        if available < need and available + max(0, self.storage.wav_size(self.storage.rec_wav_path)) < need:
             return False, "media_full"
         self._rec_target_pet = str(target_pet_id or "friend_pet_bj")
         self._rec_meta_override = dict(meta_override) if isinstance(meta_override, dict) else None
@@ -573,12 +585,16 @@ class GeoPetApp:
         self, visit_id, from_name="远方好友", from_city_name="北京", gift_snack=None, speak_hw=True
     ):
         """成功下载后才计入收件与赠礼。重播时仍播放原声。"""
+        if self.local_only:
+            return {"ok": False, "play_ok": False, "error": "device_unconfigured"}
         if self._audio_busy():
             return {"ok": False, "play_ok": False, "error": "audio_busy"}
         visit_id = str(visit_id)
         if (not visit_id.strip("._-") or len(visit_id) > 64
                 or any(not ("a" <= c <= "z" or "A" <= c <= "Z" or "0" <= c <= "9" or c in "._-") for c in visit_id)):
             return {"ok": False, "play_ok": False, "error": "invalid_visit_id"}
+        if self.storage.media_free_bytes() < 0:
+            return {"ok": False, "play_ok": False, "error": "media_unavailable"}
         self.state = gp_config.STATE_PLAYING_VOICE
         self.status_ascii = "4G VOICE IN"
         self._update_leds()
@@ -686,9 +702,16 @@ class GeoPetApp:
                     kind="manual_report",
                     force=True,
                 )
+            elif self.local_only:
+                self.status_ascii = "SETUP CLOUD"
+                self.render_lcd(force=True)
             else:
                 self.publish_state()
         elif self.ui_tab == gp_config.TAB_VISIT:
+            if self.local_only:
+                self.status_ascii = "SETUP CLOUD"
+                self.render_lcd(force=True)
+                return
             idx = self.ui_sel % 4
             if idx == 0:
                 self._rec_target_pet = "friend_pet_bj"
@@ -790,7 +813,6 @@ class GeoPetApp:
                     name=cmd.get("peer_name", ""),
                     addr=cmd.get("peer_ble_addr", ""),
                     rssi=cmd.get("rssi", -54),
-                    cooldown_s=20,
                 )
                 self.ble.drain_encounters()
                 return {"ok": peer is not None, "peer": peer}
@@ -805,7 +827,7 @@ class GeoPetApp:
                 "exchanged_gift": str(cmd.get("exchanged_gift", "龙井茶酥")),
                 "via": str(cmd.get("via", "ble_gatt")),
             }
-            if not self.ble._enqueue_encounter(peer, cooldown_s=20):
+            if not self.ble._enqueue_encounter(peer):
                 return {"ok": False, "error": "duplicate_or_busy"}
             self.ble.drain_encounters()
             return {"ok": True, "peer": peer}
@@ -967,6 +989,7 @@ class GeoPetApp:
                 "tab": self.ui_tab,
                 "sel": self.ui_sel,
                 "status_ascii": self.status_ascii,
+                "local_only": self.local_only,
                 "rec_s": self.audio.record_elapsed_s(),
                 "ble_addr": self.ble.ble_addr,
             },
@@ -985,6 +1008,7 @@ class GeoPetApp:
                 print("[CMD] invalid:", type(err).__name__)
         if not self._audio_busy() and self.state != gp_config.STATE_DIZZY:
             self.ble.drain_encounters()
+            self.ble.poll_refresh(self.pet, self.state, self.pet["level"], self._stage_idx())
         if self.audio.recording:
             pending = self.audio.stop_pending_ms
             if ((pending is not None and gp_clock.ticks_diff(gp_clock.ticks_ms(), pending) >= 500)

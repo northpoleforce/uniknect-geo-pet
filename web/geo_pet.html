@@ -2358,9 +2358,16 @@ html, body {
       const hsChar = await service.getCharacteristic(0xFFF2);
       const card = parsePassCard(await cardChar.readValue());
       const myCard = "PASS|web_guest|网页擦肩猫|SH|5|生煎小鱼干";
-      // Only the board publishes ble_streetpass after its cooldown check.
-      await hsChar.writeValue(new TextEncoder().encode(myCard));
-      showToast("收到名片 · " + card.name + " · " + card.city + " Lv." + card.level + " · " + card.gift);
+      const payload = new TextEncoder().encode(myCard);
+      if (typeof hsChar.writeValueWithResponse === "function") {
+        await hsChar.writeValueWithResponse(payload);
+      } else {
+        await hsChar.writeValue(payload);
+      }
+      // On the April EC200U firmware, disconnecting immediately after the
+      // ATT response can drop the write event before it reaches MicroPython.
+      await new Promise(resolve => setTimeout(resolve, 500));
+      showToast("收到名片 · " + card.name + " · " + card.city + " Lv." + card.level + " · " + card.gift + " · 奖励以掌机为准");
     } catch (e) {
       showToast("Web Bluetooth 未完成 · " + e.message);
     } finally {

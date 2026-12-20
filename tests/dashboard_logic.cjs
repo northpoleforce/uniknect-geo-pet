@@ -9,8 +9,10 @@ const notices = [];
 const players = [];
 const requests = [];
 const controls = {};
+const radioEvents = [];
 const sandbox = {
   TextEncoder, TextDecoder, navigator: { bluetooth: radio }, notices, requests, clearTimeout,
+  setTimeout(fn, ms) { radioEvents.push(["wait", ms]); fn(); },
   window: { AudioContext: class {
     constructor() { throw Error("No audio context"); }
   }},
@@ -50,24 +52,40 @@ assert.equal(ui.linkStatus({...pet,is_demo:true}, {connected:true}).online, fals
 assert.equal(ui.locationLabel({loc_source:"home_fallback"}), "默认位置");
 assert.ok(!html.includes("api/streetpass/report"));
 async function testGATT() {
-  for (const mode of ["valid", "bad", "failed"]) {
+  for (const mode of ["valid", "legacy", "bad", "failed"]) {
+    radioEvents.length = 0;
     let closed = 0, writes = 0;
     const service = {getCharacteristic: async (id) => {
       assert.ok(id === 0xfff1 || id === 0xfff2);
       if (id === 0xfff1) return {readValue: async () => mode === "bad" ? utf.encode("no") : card};
-      return {writeValue: async () => { ++writes; if (mode === "failed") throw Error("test"); }};
+      const write = method => async bytes => {
+        ++writes;
+        assert.equal(new TextDecoder().decode(bytes), "PASS|web_guest|网页擦肩猫|SH|5|生煎小鱼干");
+        radioEvents.push(method);
+        if (mode === "failed") throw Error("test");
+      };
+      return {
+        writeValue: write("legacy"),
+        writeValueWithResponse: mode === "legacy" ? undefined : write("confirmed")
+      };
     }};
     const gatt = {
       connected: true,
       connect: async () => ({getPrimaryService: async id => {assert.equal(id, 0xfff0); return service;}}),
-      disconnect: () => {++closed;}
+      disconnect: () => { ++closed; radioEvents.push("disconnect"); }
     };
     radio.requestDevice = async () => ({gatt});
     await ui.connectWebBluetoothStreetPass();
     assert.equal(closed, 1);
     assert.equal(writes, mode === "bad" ? 0 : 1);
     const msg = notices.pop();
-    assert.ok(mode === "valid" ? msg.includes("团子 · SZ Lv.8 · 小鱼") : msg.includes("未完成"));
+    if (mode === "valid" || mode === "legacy") {
+      assert.deepEqual(radioEvents, [mode === "legacy" ? "legacy" : "confirmed", ["wait", 500], "disconnect"]);
+      assert.ok(msg.includes("团子 · SZ Lv.8 · 小鱼") && msg.includes("以掌机为准"));
+    } else {
+      assert.deepEqual(radioEvents, mode === "bad" ? ["disconnect"] : ["confirmed", "disconnect"]);
+      assert.ok(msg.includes("未完成"));
+    }
   }
 }
 async function testAudio() {

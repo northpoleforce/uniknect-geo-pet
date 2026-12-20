@@ -524,6 +524,7 @@ class GeoPetNetworkLink:
         self.csq = None
         self._last_ping_ms = 0
         self._last_reconnect_ms = None
+        self._retry_ms = 0
         self._broker_idx = 0
         self._audio_request_id = None
         self._audio_reply = None
@@ -538,17 +539,14 @@ class GeoPetNetworkLink:
                 self.net_online = not _on_device()
                 self.ip_addr = "127.0.0.1" if self.net_online else ""
                 return self.net_online
-        checked = False
+        self.ip_addr = ""
+        self.rsrp = self.sinr = self.csq = None
         try:
             if self._net is None:
                 self._net = self._net_cls()
-                if hasattr(self._net, "init"):
-                    try:
-                        self._net.init()
-                    except Exception:
-                        pass
+                if hasattr(self._net, "init") and self._net.init() is False:
+                    raise OSError("network_init_failed")
             conn = False
-            self.ip_addr = ""
             if hasattr(self._net, "is_connected"):
                 conn = bool(self._net.is_connected())
                 if not conn and hasattr(self._net, "query_usim") and self._net.query_usim():
@@ -556,14 +554,24 @@ class GeoPetNetworkLink:
                         self._net.attach()
                         conn = bool(self._net.is_connected())
             if hasattr(self._net, "get_ip"):
-                ip = str(self._net.get_ip() or "")
-                self.ip_addr = ip if ip not in ("0.0.0.0", "127.0.0.1") else ""
+                try:
+                    ip = str(self._net.get_ip() or "")
+                    self.ip_addr = ip if ip not in ("0.0.0.0", "127.0.0.1") else ""
+                except Exception:
+                    # Some EC200U builds report no IP even on working LTE.
+                    if not hasattr(self._net, "is_connected"):
+                        raise
             self.net_online = bool(conn if hasattr(self._net, "is_connected") else self.ip_addr)
-            if not self.net_online:
-                self.ip_addr = ""
-            if not self.net_online and self.mqtt_online:
+        except Exception:
+            # A failed driver must be initialized again on the next poll.
+            self._net = None
+            self.net_online = False
+        if not self.net_online:
+            self.ip_addr = ""
+            if self._mqtt is not None or self.mqtt_online:
                 self._close_mqtt()
-            checked = True
+            return False
+        try:
             if hasattr(self._net, "get_signal"):
                 sig = self._net.get_signal()
                 if isinstance(sig, (tuple, list)) and len(sig) >= 2:
@@ -576,13 +584,9 @@ class GeoPetNetworkLink:
                     self.rsrp = sig.get("rsrp")
                     self.sinr = gp_geo.sinr_raw_to_db(sig.get("sinr"))
                     self.csq = gp_geo.rsrp_to_csq(self.rsrp)
-            return self.net_online
         except Exception:
-            if not checked:
-                self.net_online = False
-                self.ip_addr = ""
-                self._close_mqtt()
-            return self.net_online
+            self.rsrp = self.sinr = self.csq = None
+        return True
 
     def _brokers(self):
         out = []
@@ -640,9 +644,8 @@ class GeoPetNetworkLink:
         now_ms = gp_clock.ticks_ms()
         if not force and self.mqtt_online:
             return True
-        if not force and self._last_reconnect_ms is not None and 0 <= gp_clock.ticks_diff(now_ms, self._last_reconnect_ms) < 5000:
+        if not force and self._last_reconnect_ms is not None and 0 <= gp_clock.ticks_diff(now_ms, self._last_reconnect_ms) < self._retry_ms:
             return False
-        self._last_reconnect_ms = now_ms
         brokers = self._brokers()
         if not brokers:
             return False
@@ -693,12 +696,18 @@ class GeoPetNetworkLink:
                 self.active_broker = "%s:%d" % (host, port)
                 self._broker_idx = idx
                 self._last_ping_ms = gp_clock.ticks_ms()
+                self._last_reconnect_ms = None
+                self._retry_ms = 0
                 print("[MQTT] Connected:", port)
                 return True
             except Exception as e:
                 print("[MQTT] Connect fail", port, type(e).__name__)
                 self._close_mqtt()
         self._broker_idx = (self._broker_idx + 1) % len(brokers)
+        # A single synchronous TLS handshake can outlast a telemetry period.
+        # Measure the recovery interval from completion to leave time for input.
+        self._last_reconnect_ms = gp_clock.ticks_ms()
+        self._retry_ms = min(60000, max(5000, self._retry_ms * 2))
         return False
 
     def poll(self):
